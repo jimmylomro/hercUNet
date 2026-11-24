@@ -180,7 +180,7 @@ class EmbSink:
     def __init__(self, path: str, *, meta: dict | None = None):
         import zarr
         self.path = str(path)
-        self.z = zarr.open_group(self.path, mode="w")
+        self.z = zarr.open_group(self.path, mode="w", zarr_format=2)
         self.z.attrs.update(dict(meta or {}))
         self.emb = self.origin = None
         self.n = 0
@@ -191,9 +191,9 @@ class EmbSink:
         if self.emb is None:
             G0, G1, G2, D = e.shape
             comp = numcodecs.Blosc("zstd", clevel=3, shuffle=1)
-            self.emb = self.z.create_dataset("emb", shape=(0, G0, G1, G2, D), chunks=(16, G0, G1, G2, D),
-                                             dtype="float16", compressor=comp)
-            self.origin = self.z.create_dataset("origin", shape=(0, 3), chunks=(8192, 3), dtype="int32")
+            self.emb = self.z.create_array("emb", shape=(0, G0, G1, G2, D), chunks=(16, G0, G1, G2, D),
+                                           dtype="float16", compressors=comp)
+            self.origin = self.z.create_array("origin", shape=(0, 3), chunks=(8192, 3), dtype="int32")
         self.emb.append(e[None], axis=0)
         self.origin.append(np.asarray([[int(v) for v in origin_zyx]], np.int32), axis=0)
         self.n += 1
@@ -217,7 +217,7 @@ def merge_emb_shards(shards, final: str) -> int:
         os.rename(shards[0], final)
         g = zarr.open_group(final, mode="r")
         return int(g.attrs.get("n_windows", g["emb"].shape[0] if "emb" in g else 0))
-    out = zarr.open_group(final, mode="w"); emb_out = org_out = None; n = 0
+    out = zarr.open_group(final, mode="w", zarr_format=2); emb_out = org_out = None; n = 0
     for i, s in enumerate(shards):
         g = zarr.open_group(s, mode="r")
         if "emb" not in g:
@@ -228,9 +228,9 @@ def merge_emb_shards(shards, final: str) -> int:
         if emb_out is None:
             import numcodecs
             comp = numcodecs.Blosc("zstd", clevel=3, shuffle=1)
-            emb_out = out.create_dataset("emb", shape=(0,) + e.shape[1:], chunks=(16,) + e.shape[1:],
-                                         dtype="float16", compressor=comp)
-            org_out = out.create_dataset("origin", shape=(0, 3), chunks=(8192, 3), dtype="int32")
+            emb_out = out.create_array("emb", shape=(0,) + e.shape[1:], chunks=(16,) + e.shape[1:],
+                                       dtype="float16", compressors=comp)
+            org_out = out.create_array("origin", shape=(0, 3), chunks=(8192, 3), dtype="int32")
         emb_out.append(e, axis=0); org_out.append(o, axis=0); n += int(e.shape[0])
     out.attrs["n_windows"] = int(n)
     for s in shards:

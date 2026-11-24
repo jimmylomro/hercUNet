@@ -7,10 +7,10 @@ name = "pypi"
 # editable pulls its full runtime — the data layer AND the stage-1 label-gen stack (both are core
 # deps) — so `pipenv install` sets up a fully runnable env. `pipenv install --dev` adds the test tooling.
 [packages]
-hercunet = {editable = true, path = "."}
+hercunet = {editable = true, path = ".", extras = ["full"]}
 
 [dev-packages]
 hercunet = {editable = true, path = ".", extras = ["dev"]}
 
 [requires]
-python_version = "3.12"
+python_version = "3.14"

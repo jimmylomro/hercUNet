@@ -144,8 +144,8 @@ def create_affinity_zarr(path, n_aff, shape, chunk, voxel_um, offsets, pass_idx,
         shutil.rmtree(path)
     Dz, Dy, Dx = (int(s) for s in shape)
     ch, C = int(chunk), int(n_aff)
-    root = zarr.open_group(path, mode="w")
-    arr = root.create_dataset("0", shape=(C, Dz, Dy, Dx), chunks=(C, ch, ch, ch), dtype="uint8", fill_value=0)
+    root = zarr.open_group(path, mode="w", zarr_format=2)               # zarr_format=2 → v2 on disk (VC3D wants v2)
+    arr = root.create_array("0", shape=(C, Dz, Dy, Dx), chunks=(C, ch, ch, ch), dtype="uint8", fill_value=0)
     attrs = {
         "content": "hercunet_affinity",
         "encoding": "uint8; aff = v/255 = predicted same-sheet probability of the ordered pair (u, u+offset)",
@@ -602,8 +602,8 @@ def create_surface_zarr(path, shape, chunk, voxel_um, scroll, name, overwrite=Tr
         shutil.rmtree(path)
     Dz, Dy, Dx = (int(s) for s in shape)
     ch = int(chunk)
-    root = zarr.open_group(path, mode="w")                              # zarr 2.x writes v2 natively (VC3D wants v2)
-    root.create_dataset("0", shape=(Dz, Dy, Dx), chunks=(ch, ch, ch), dtype="uint8", fill_value=0)
+    root = zarr.open_group(path, mode="w", zarr_format=2)               # zarr_format=2 → v2 on disk (VC3D wants v2)
+    root.create_array("0", shape=(Dz, Dy, Dx), chunks=(ch, ch, ch), dtype="uint8", fill_value=0)
     root.attrs["multiscales"] = [{
         "version": "0.4",
         "axes": [{"name": a, "type": "space"} for a in ("z", "y", "x")],
@@ -639,8 +639,8 @@ def finalize_pyramid(path, min_dim=128, max_levels=5, region=None, read_workers=
         if str(lvl) in root and tuple(root[str(lvl)].shape) == (nz, ny, nx):   # reuse a valid existing level IN PLACE
             dst = root[str(lvl)]                                              # — no rmdir (network volumes fail it
         else:                                                                 #   under load); a re-run overwrites its
-            dst = root.create_dataset(str(lvl), shape=(nz, ny, nx),           #   chunks (deterministic, same data)
-                                      chunks=(min(ch, nz), min(ch, ny), min(ch, nx)), dtype="uint8", fill_value=0)
+            dst = root.create_array(str(lvl), shape=(nz, ny, nx),             #   chunks (deterministic, same data)
+                                    chunks=(min(ch, nz), min(ch, ny), min(ch, nx)), dtype="uint8", fill_value=0)
         blk = ch
         t_lvl = time.time(); ktile = 0
 

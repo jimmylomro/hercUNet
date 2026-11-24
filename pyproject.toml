@@ -27,7 +27,7 @@ classifiers = [
 # that exercise them (herculabels / hercuvit / train).
 dependencies = [
     "numpy>=1.21",
-    "zarr>=2.16,<3",          # v2 store API (ZarrSegment uses .vindex / fill_value / v2 group layout)
+    "zarr>=3",                # reads/writes v2 stores via zarr_format=2 (ZarrSegment uses .vindex / fill_value / v2 layout)
     "fsspec>=2023.1",
     "aiohttp>=3.8",           # async HTTP store backing zarr.open(https://…)
     "requests>=2.25",
@@ -97,7 +97,7 @@ hercuvit = [
     "matplotlib>=3.5",             # the representation-geometry probes' figures
     "huggingface_hub>=0.20",       # --corpus-hf / --encoder-hf / --model-hf pulls
     "pyyaml>=6",                   # loads the recipe (hercunet/hercuvit/recipes/*.yml)
-    "zarr>=2.16,<3",               # OME-Zarr output (shared with the data layer)
+    "zarr>=3",                     # OME-Zarr v2 output via zarr_format=2 (shared with the data layer)
     "blosc2>=2.5",                 # zarr compression backend used by the output store
     "numba>=0.59",                 # JITs the constrained-MALIS union-find for AffMALIS + distill (numpy<=2.4; auto-fallback)
     "s5cmd>=0.2",                  # S3 upload for --s3-prefix: bundles the s5cmd Go binary on PATH (platform wheels

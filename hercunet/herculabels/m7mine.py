@@ -211,8 +211,10 @@ def _export_from_manifest(manifest_path, out_dir, K, *, tau=COH_TAU, prefix="m7"
 # ------------------------------------------------------------------------------ scout (--scroll) --
 def _openz(fs, p):
     import zarr
-    import s3fs
-    return zarr.open(s3fs.S3Map(p, s3=fs), mode="r")
+    from ..data._zarr3_compat import ensure_registered
+    ensure_registered()                                 # zarr 3: 403-tolerant s3 store (anon public bucket)
+    # zarr 3 rejects sync mappers (S3Map); open the s3:// url and let fsspec build the async store.
+    return zarr.open(f"s3://{p}", mode="r", storage_options={"anon": True}, zarr_format=2)
 
 
 def _render(out_dir, name, r, ctS, m2d, surf2d, coh2d):

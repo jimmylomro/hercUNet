@@ -73,7 +73,8 @@ def download_region(scroll, bbox, *, save_dir: str | None = None) -> tuple[np.nd
         import numcodecs
         os.makedirs(save_dir, exist_ok=True)
         zp = os.path.join(save_dir, f"{scroll}_z{z0}_y{y0}_x{x0}.zarr")
-        zarr.save_array(zp, arr, chunks=(128, 128, 128), compressor=numcodecs.Blosc("zstd", clevel=5, shuffle=1))
+        zarr.create_array(zp, data=arr, chunks=(128, 128, 128),
+                          compressors=numcodecs.Blosc("zstd", clevel=5, shuffle=1), zarr_format=2)
         comp = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(zp) for f in fs)
         print(f"[region] saved {zp}  ({comp / 1e6:.0f}MB compressed, {arr.nbytes / max(comp, 1):.1f}×)", flush=True)
     return arr, (z0, y0, x0), vu

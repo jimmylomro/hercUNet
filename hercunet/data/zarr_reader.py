@@ -194,6 +194,8 @@ class ZarrSegment(SegmentVolume):
     def __init__(self, base_url: str, voxel_size_um: float | None, voxel_override: float | None = None):
         import zarr
 
+        from ._zarr3_compat import ensure_registered
+        ensure_registered()                             # zarr 3: map anon-bucket 403-on-missing-key -> absent
         base = base_url.rstrip("/")
         paths = discover_levels(base)
         if not paths:
@@ -203,7 +205,7 @@ class ZarrSegment(SegmentVolume):
         for p in paths:
             url = base if p == "" else f"{base}/{p}"
             try:
-                arr = zarr.open(url, mode="r")
+                arr = zarr.open(url, mode="r", zarr_format=2)
             except Exception:
                 break  # levels are contiguous; stop at the first gap
             if getattr(arr, "ndim", 0) >= 3:

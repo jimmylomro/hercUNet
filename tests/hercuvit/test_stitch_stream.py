@@ -54,9 +54,9 @@ def _build_artifacts(tmp_path):
     emb = emb[order]
 
     zpath = str(tmp_path / "emb.zarr")
-    zg = zarr.open_group(zpath, mode="w")
-    zg.create_dataset("emb", data=emb, chunks=(16, G, G, G, D), dtype="f2")
-    zg.create_dataset("origin", data=np.asarray(coords, np.int32), chunks=(8192, 3), dtype="int32")
+    zg = zarr.open_group(zpath, mode="w", zarr_format=2)
+    zg.create_array("emb", data=emb, chunks=(16, G, G, G, D))
+    zg.create_array("origin", data=np.asarray(coords, np.int32), chunks=(8192, 3))
     zg.attrs["overlap"] = OVERLAP
 
     apath = str(tmp_path / "meshes.asv")
