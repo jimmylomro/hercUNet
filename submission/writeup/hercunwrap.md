@@ -25,6 +25,37 @@ and a deformed voxel must map to a unique lattice cell. Every operation below is
 bijection — vertex identity gives the correspondence, and injectivity (no folds, no self-crossings) keeps it
 one-to-one.
 
+**Why thermoforming — and how it differs from fitting an ideal spiral.** The name is literal: like
+vacuum-forming a plastic sheet, we **inflate the material first and only then draw it onto the mould**, rather
+than pressing the raw, folded sheet straight onto a cylinder. Inflating first does two things a direct mould
+cannot. It **equalises the membrane** — area-weighted pressure expands the whole sheet uniformly before any of
+it touches a wall (§II.3.2) — and it **de-folds the sheet before the mould ever acts**: the hairpins are opened
+by pressure and self-contact (§II.3.5–II.3.6), so there are no folds left to be *pressed in* when the surface is
+finally drawn down. Sucking a still-folded sheet onto a mould would trap those folds against the wall; inflating
+first removes them.
+
+This also **inverts the direction of the problem** relative to the community's spiral-fit (villa's
+`spiral-fitting`). That method takes a **canonical, ideal Archimedean spiral and warps it *into* the deformed
+scan** — a diffeomorphic flow in the *spiral→scan* direction whose per-winding radii are built **cumulatively
+outward from the umbilicus** (each winding's radius is a running sum of the inner winding spacings), fit so the
+warped spiral lands on the data. We go the **opposite way: we take the real, deformed sheet *onto* the ideal
+cylinder.** Two consequences follow — offered as **design rationale, not a measured head-to-head** (no numerical
+comparison between the two methods has been run):
+
+- **Moving the data onto the ideal — rather than an ideal template into the data — should track the sheet
+  through bends more robustly.** For us, de-folding is a *physical relaxation of the real surface*: it opens
+  where the sheet is genuinely folded and carries the correspondence by vertex identity. Warping a smooth ideal
+  spiral to chase a tightly-bent, folded sheet instead asks a single template to absorb every hard fold as a
+  large, delicate deformation — the harder problem at exactly the places that matter.
+- **Absolute per-wrap targets with neighbour coupling should not compound error the way a cumulative-from-centre
+  parameterisation does.** Because the spiral's radii accumulate from the umbilicus, an inaccuracy in the inner
+  structure shifts the placement of *every* winding outside it — error grows with distance from the centre. Our
+  co-moulding instead pulls **each wrap onto its own absolute cylinder** (an independent target, not referenced
+  to the inner wraps) inside its own support-cylinder harness, while **inter-mesh springs tie each wrap to its
+  neighbours** (§II.4). A local misfit therefore stays local rather than propagating outward, and the neighbour
+  ties smooth discrepancies between adjacent wraps — so **co-moulding *more* windings tends to be better behaved,
+  each mould keeping its neighbours in check**, instead of worse the further out it reaches.
+
 Notation: the volume is indexed in `(z, y, x)`; a pyramid level `L` is a `2^L`-per-axis down-sampling; lengths
 are in micrometres or in voxels of a stated level (a level-0 voxel is ≈8.64 µm for the scrolls we target).
 
