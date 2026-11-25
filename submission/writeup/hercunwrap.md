@@ -1,4 +1,4 @@
-# HercUnwrap: from a winding field to a flattened lattice by diffeomorphic inflation
+# HercUnwrap: from a winding field to a whole-scroll lattice by diffeomorphic inflation and co-moulding
 
 This document describes, in full and self-contained form, how we take a **winding field** of a carbonised
 Herculaneum scroll — a smooth scalar coordinate `θ` that increases by ≈1 per wrap of the wound papyrus — and
@@ -12,11 +12,12 @@ The work is in two parts:
   field (the winding-field solver) is a **separate, private component and is withheld from this release.**
   This document treats the winding field purely as an **input**; everything Part II needs to know about it is
   stated in §I.0, and nothing about how it is solved is disclosed here.
-- **Part II — from the field to a flattened lattice.** Extract one wrap as a surface mesh (a level set of `θ`),
-  repair it to a clean topology, and flatten it by a **diffeomorphic physical relaxation** — inflating the wrap
-  like a balloon, conforming it onto an ideal cylinder, and reading a regular lattice off through the preserved
-  vertex correspondence. **This part is described below in full; it is the released `hercunwrap` code
-  (`hercunet.unwrap`).**
+- **Part II — from the field to a whole-scroll lattice.** Extract the wraps as surface meshes (level sets of
+  `θ`), repair each to a clean topology, and flatten them by a **diffeomorphic physical relaxation** —
+  **co-inflating the nested wraps like balloons and co-moulding them onto concentric cylinders**, then reading
+  **one whole-scroll spiral lattice** off through the preserved vertex correspondence. The co-inflation +
+  co-moulding of the whole stack (§II.4) is the heart of the method and the production path. **Described below in
+  full; it is the released `hercunet.unwrap` code.**
 
 The organising principle of Part II is the **diffeomorphism**. A flattening is only useful if it can be
 inverted: a regular grid laid on the flattened surface must map back to a unique patch of the deformed wrap,
@@ -242,15 +243,50 @@ axial unbending — only a vertex bolting radially out, or around to the far sid
 carries the distributed axial stretch of §II.3.5. The harness is an **inflation** device only: during conformance
 (§II.5) the strings are removed, because on the softened membrane they pull isolated points and pinch the surface.
 
-## II.4 Current status
+## II.4 Co-inflating and co-moulding the nested stack (the whole-scroll goal)
 
-On a real wrap of PHerc 1447 (one winding level, ≈4 M faces carved to genus 0 and decimated to ≈0.4 M), the
-inflation behaves as intended:
+§II.3 is the **primitive** — de-folding *one* wrap. But the aim is not a single flattened wrap in isolation; it
+is the **whole scroll**: every wrap flattened into **one globally consistent lattice** (a spiral `tifxyz`,
+§II.5) that the winding field's shared `(θ, z)` already makes well-posed. The strongest form of the method, and
+the production path, extracts **many adjacent winding levels at once** and inflates **and** moulds them
+**together**, as a nested stack. This is better, not merely bigger: a wrap de-folded against its **real
+neighbours** is held in check by them, whereas one de-folded in a vacuum has nothing to stop a runaway bottom
+from flinging out.
 
-- the bulk of the surface remains a **near-isometric diffeomorphism** (≈97–98% of edges within 1.5× stretch),
-  with the small residual tail concentrated at the inherent sliver defects;
-- the **finer bends inflate** (area-weighted mass) and, with end-pull and warmed-up self-contact over a long
-  relaxation, the **prominent hairpin folds unbend**, elongating the wrap along its axis by ≈25%.
+**Co-inflation.** All wraps are stacked into **one shared normalisation frame** (per-mesh normalisation would
+destroy the nesting — the key point). Each wrap is its own balloon with the full §II.3 physics (area-weighted
+pressure, the diffeomorphism guards, soft fan caps, distributed axial stretch, warmed-up self-contact, the
+support-cylinder harness), and neighbours are coupled by **inter-mesh springs**: a sandwiched wrap samples a
+fraction of its own sheet nodes and ties each to the nearest molecule on **each** neighbour. Two choices make
+the coupling behave:
+
+- **Rest length = the initial gap**, so a tie exerts zero force at `t = 0` and reacts only to *relative* motion.
+- **Asymmetric compliance** — **stiff in compression** (a membrane / anti-interpenetration wall: keep the radial
+  order, no pass-through — the real job) but **soft in tension** (≈30× softer), so a faster-inflating outer wrap
+  is **not** yanked back toward the middle. (A symmetric spring sucks the outer wrap inward; this was the fix.)
+
+Self-contact (IPC) stays **per-mesh** (cross-mesh non-penetration is left to the compression ties); an optional
+self-intersection **lift** pre-step guarantees each balloon starts clean. The ties turn out to **help the
+bottom**: where a wrap's hole-dense bottom would run away on its own, the wraps **pin each other's bottoms**.
+
+**Co-moulding onto concentric cylinders.** The mould geometry collapses to **one shared axis + centre + a
+per-wrap radius**. The axis and centre are fit **once** (PCA on the pooled sheet vertices) and **locked across
+both inflation and the mould**, so the stack never re-orients between phases. Each wrap's radius is a **radial
+percentile** (the 90th percentile of its vertices' distance from the shared axis) with a strictly-increasing
+floor (`R_m = max(R_m, R_{m-1} + min_gap)`), so the cylinders are **concentric and nested by construction**, and
+a percentile **ignores a bolted runaway vertex for free** (no area/length term to corrupt). The balloon→plastic
+conform of §II.5 then draws **every wrap onto its own cylinder at once**. Crucially, inflation and moulding run
+as **one continuous pass in a shared world frame** — one solver pair, one camera, one video — not two stitched
+runs (which each PCA'd their own axis and flipped the mould upside-down relative to the inflation). **This single
+continuous co-inflate → co-mould is the method's strongest part, and it is what feeds the whole-scroll spiral
+read-off (§II.5).**
+
+**Status.** On PHerc 1447 this runs as **one command over 8 nested wraps** (winding levels 3–10): each wrap
+extracts to ≈3–4 M faces, carves to genus ≈0 and decimates to ≈0.4 M; the stack co-inflates and co-moulds onto
+concentric cylinders (inter-wrap gaps ≈0.3 mm, uniform) while every wrap holds a **near-isometric
+diffeomorphism** (≈97–98% of edges within 1.5× stretch, the small tail at the inherent sliver defects), the
+**finer bends inflate** (area-weighted mass) and the **prominent hairpin folds unbend** (≈25% axial
+elongation), and the whole stack reads off into **one whole-scroll spiral lattice** (§II.5).
 
 ![A real PHerc 1447 wrap at the start of inflation — the carved, decimated, capped genus-0 sheet, still bent and
 folded (two viewpoints; colour = edge stretch, grey = throwaway caps).](../images/inflate-start.jpg)
@@ -259,25 +295,30 @@ folded (two viewpoints; colour = edge stretch, grey = throwaway caps).](../image
 opened the folds, and the wrap has unbent and elongated along its axis while remaining a diffeomorphism in the
 bulk.](../images/inflate-end.jpg)
 
-Known limitations at this stage: a handful of residual handles left by carving; the inherent sliver defects
-(≈0.1–2% of edges) that would otherwise appear as a few bad lattice cells; and a late **necking** tendency from
-axial tension, handled by stopping at the axial-extent peak. None of these are obstacles to the correspondence;
-they are quality issues the conformance step is designed to absorb.
+**Known limitations.** A handful of residual handles left by carving; the inherent sliver defects (≈0.1–2% of
+edges) that would otherwise appear as a few bad lattice cells; a late **necking** tendency from axial tension
+(handled by stopping at the axial-extent peak); and, with more nested wraps, more compounded residual
+folds/handles for the read-off's tear-mask to cull (raising 8-wrap mould coverage is the open item). None of
+these are obstacles to the correspondence; they are quality issues the read-off (§II.5.1–II.5.2) absorbs.
 
-## II.5 Thermoforming to an ideal cylinder, and the lattice read-off
+## II.5 Thermoforming onto the cylinders, and the whole-scroll spiral read-off
 
-Inflation alone yields a **de-folded, injective tube**, but not yet a clean cylinder: the folds are opened and
-the surface is injective, but the radius and straightness are not canonical, so a regular `(θ, z)` grid cannot
-yet be laid on it uniformly. The fix is a **thermoforming** analogy in three phases — inflate, conform, read off —
-now implemented end to end (the one remaining step is a hole in-fill, §II.5.2):
+Co-inflation (§II.4) yields a stack of **de-folded, injective tubes**, but not yet clean cylinders: the folds are
+opened and each surface is injective, but the radius and straightness are not canonical, so a regular `(θ, z)`
+grid cannot yet be laid on them uniformly. The fix is a **thermoforming** analogy in three phases — inflate,
+conform, read off — applied to the whole nested stack and producing **one whole-scroll spiral lattice** as the
+end product (a per-wrap single-cylinder lattice is the special case); it is implemented end to end (the one
+remaining polish is a hole in-fill, §II.5.2):
 
-1. **Inflate (free).** Open the folds and reach an injective, de-folded tube while preserving the diffeomorphism
-   — the method of §II.3. This phase need not produce a perfect cylinder; it need only reach a clean, injective
-   state the mould can finish.
-2. **Conform (thermoform onto a cylinder).** Re-fit a canonical straight cylinder to the de-folded tube at an
-   **area-matched** radius (`R ≈ A_sheet / 2πL` — the radius the sheet's own area wraps with no net stretch; a
-   larger cylinder cannot be filled by a fixed-area sheet and just tears it), capped into a capsule at the ends, then
-   draw the tube onto it. The key is a **balloon → plastic** transition: during inflation the membrane is a stiff
+1. **Inflate (free).** Open the folds and reach an injective, de-folded stack while preserving each
+   diffeomorphism — the co-inflation of §II.3–II.4. This phase need not produce perfect cylinders; it need only
+   reach a clean, injective state the mould can finish.
+2. **Conform (thermoform onto the cylinders).** Draw every wrap of the stack onto its own **concentric** cylinder
+   at once — the shared **locked axis** and the strictly-increasing per-wrap **radial-percentile** radii of §II.4.
+   (The single-wrap intuition for the radius is **area-matching**, `R ≈ A_sheet / 2πL`: a cylinder larger than the
+   sheet's own area can wrap just tears a fixed-area sheet; the percentile fit sits at the outer envelope and is
+   immune to runaway vertices.) Each cylinder is capped into a capsule at the ends. The key is a
+   **balloon → plastic** transition: during inflation the membrane is a stiff
    elastic balloon (it holds shape and de-folds), but at the mould boundary its edges are **loosened and allowed to
    creep plastically** (rest lengths flow toward current length), so the surface *flows* onto the wall instead of
    staying rigid and **pinching**. A one-sided containment force presses the sheet onto the wall and **Coulomb
@@ -365,19 +406,21 @@ and slip through the self-contact test — §II.3.4), and a sliver-free remesh o
 
 ## II.6 Summary of the data flow (Part II)
 
-winding field `θ` → **marching cubes** at `θ = k` → single-wrap surface mesh → **handle removal** to genus 0
-(carve the self-contact necks) + **topology-preserving decimation** → **close holes** (per-hole caps) →
-**diffeomorphic inflation** (area-weighted pressure and mass; soft fan caps; distributed axial stretch; warmed-up
-self-contact; strain-limited; run to the axial-extent peak) → **conformance mould** onto the area-matched
-cylinder(s) → **lattice read-off** (per-wrap cylinder unroll or whole-scroll spiral; hole/seam-respecting
-barycentric back-map by vertex identity) → **read-off cleanup** (drop off-wall nodes + fold-bridging faces +
-torn/flipped cells) → **in-paint** the interior holes → **`tifxyz`** (the flattened wrap in deformed-space
-coordinates).
+winding field `θ` → **marching cubes** at every level `θ = k ∈ {k₀ … k_N}` → `N` single-wrap surface meshes →
+per wrap: **handle removal** to genus 0 (carve the self-contact necks) + **topology-preserving decimation** +
+**close holes** (per-hole caps) → **co-inflation** of the nested stack in **one shared frame** (per-wrap
+area-weighted pressure and mass, soft fan caps, distributed axial stretch, warmed-up self-contact, strain-limited,
+run to the axial-extent peak; neighbours coupled by **asymmetric inter-mesh springs**) → **co-mould** onto
+**concentric cylinders** (one shared **locked axis**; strictly-increasing radial-percentile radii), one continuous
+run → **whole-scroll spiral read-off** (parametric blend across the concentric cylinders; a per-wrap cylinder
+unroll is the special case; hole/seam-respecting barycentric back-map by vertex identity) → **read-off cleanup**
+(drop off-wall nodes + fold-bridging faces + torn/flipped cells) → **in-paint** the interior holes → one
+**`tifxyz`** spiral (the whole scroll flattened in deformed-space coordinates).
 
-The whole of Part II is driven end to end by one command (`hercunwrap thermoform`): extract + repair + inflate +
-mould + read off + clean + in-paint, `N` winding levels at once into one whole-scroll spiral lattice, built and
-validated on real PHerc 1447 wraps (the bulk drapes onto the area-matched cylinder at low stretch, the
-diffeomorphism preserved; the spurious samples dropped, the interior holes filled). The read-off writes the cleaned
-lattice and a hole-filled `<name>_inpaint` beside it, so nothing downstream depends on the vanity fill succeeding.
-The remaining mould-side polish (caps crossing on the wall; a sliver-free cylinder remesh) is orthogonal to the
-read-off, which is complete.
+The whole of Part II is driven end to end by one command (`hercunwrap thermoform`): extract + repair + co-inflate
++ co-mould + read off + clean + in-paint, `N` winding levels **at once** into one whole-scroll spiral lattice,
+built and validated on real PHerc 1447 (the nested stack co-inflates and co-moulds onto concentric cylinders at
+low stretch, every wrap's diffeomorphism preserved; the spurious samples dropped, the interior holes filled). The
+read-off writes the cleaned lattice and a hole-filled `<name>_inpaint` beside it, so nothing downstream depends on
+the vanity fill succeeding. The remaining mould-side polish (caps crossing on the wall; a sliver-free cylinder
+remesh; raising 8-wrap mould coverage) is orthogonal to the read-off, which is complete.
