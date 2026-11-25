@@ -27,7 +27,6 @@ on an 8 GB card; validate small first (--synthetic, then a decimated real patch)
 import os
 import time
 import argparse
-import subprocess
 import collections
 
 import numpy as np
@@ -1106,9 +1105,8 @@ def render_animation(snaps, F, path, title="inflation", fps=14, max_faces=3_000_
             _log(f"parallel render failed ({type(e).__name__}: {e}); falling back to serial")
             for j in jobs:
                 _render_chunk(j)
-    cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i", f"{frames_dir}/f%04d.png",
-           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart", path]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    from ..progress import encode_frames_mp4
+    encode_frames_mp4(frames_dir, path, fps=fps, crf=18, log=_log)
     shutil.rmtree(frames_dir, ignore_errors=True)             # clean up the temp frames
     _log(f"wrote {path}")
     return path

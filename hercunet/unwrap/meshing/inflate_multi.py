@@ -26,7 +26,6 @@ The single-wrap path in inflate.py is left byte-untouched (the validated recipe 
 """
 import os
 import time
-import subprocess
 
 import numpy as np
 import torch
@@ -771,11 +770,11 @@ def render_animation_multi(snaps, blocks, path, title="co-inflation", fps=14, wi
             log(f"parallel render failed ({type(e).__name__}: {e}); serial fallback")
             for j in jobs:
                 _render_chunk_multi(j)
-    cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i", f"{frames_dir}/f%04d.png",
-           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart", path]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    from ..progress import encode_frames_mp4
+    ok = encode_frames_mp4(frames_dir, path, fps=fps, crf=18, log=log)
     shutil.rmtree(frames_dir, ignore_errors=True)
-    log(f"wrote {path}")
+    if ok:
+        log(f"wrote {path}")
     return path
 
 
@@ -862,9 +861,8 @@ def _grid_render(posf, mesh_blocks, offs, labs, out, *, nviews=3, opacity=0.5, f
             log(f"parallel grid render failed ({type(e).__name__}: {e}); serial")
             for j in jobs:
                 _render_chunk_grid(j)
-    cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i", f"{frames_dir}/f%04d.png",
-           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart", out]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    from ..progress import encode_frames_mp4
+    encode_frames_mp4(frames_dir, out, fps=fps, crf=18, log=log)
     shutil.rmtree(frames_dir, ignore_errors=True)
     log(f"wrote {out}")
     return out

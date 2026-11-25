@@ -117,8 +117,8 @@ hercunwrap = [
     "pyvista>=0.40",        # off-screen render of the inflation/mould trajectory videos (`inflate`/`mould`/`thermoform --anim`)
     "matplotlib>=3.5",      # colormaps for the showcase renderer (hercunet.unwrap.viz)
     "trimesh>=4.0",         # mesh load/normals in the showcase renderer
-    "imageio>=2.20",        # MP4 writer for the showcase video
-    "imageio-ffmpeg>=0.4",  # the ffmpeg plugin imageio uses to encode the .mp4
+    "imageio>=2.20",        # read the rendered PNG frames (plugin-free)
+    "av>=11",               # PyAV — native libav* bindings; encodes the trajectory .mp4 in-process (no ffmpeg binary)
 ]
 # everything: HercuLabels (+ its UI) + fast reader + training + inference + HercuViT + HercUnwrap. Self-referential so it never drifts.
 full = ["hercunet[herculabels,accel,train,infer,hercuvit,hercunwrap]"]

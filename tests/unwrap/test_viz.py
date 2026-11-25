@@ -5,6 +5,8 @@ testable without a display: the viz package imports and exposes its renderer + s
 grid-face builder, the easing curve, and the matplotlib colour mapping. The full video render is validated by
 running `python -m hercunet.unwrap.viz.showcase` on real meshes.
 """
+import os
+
 import numpy as np
 import pytest
 
@@ -45,3 +47,19 @@ def test_colorize_rgb_range():
     rgb = colorize(np.linspace(0, 1, 16), cmap="Spectral")
     assert rgb.shape == (16, 3)
     assert rgb.min() >= 0.0 and rgb.max() <= 1.0
+
+
+def test_encode_frames_mp4_pyav(tmp_path):
+    # the trajectory video is encoded in-process via PyAV (native libav) — no ffmpeg binary, no subprocess
+    pytest.importorskip("av")
+    imageio = pytest.importorskip("imageio.v2")
+    from hercunet.unwrap.progress import encode_frames_mp4
+    d = tmp_path / "frames"
+    d.mkdir()
+    for i in range(8):
+        imageio.imwrite(str(d / f"f{i:04d}.png"), (np.zeros((49, 65, 3), "uint8") + i * 20))  # odd dims on purpose
+    out = str(tmp_path / "clip.mp4")
+    assert encode_frames_mp4(str(d), out, fps=12, crf=18, log=lambda *_: None) is True
+    assert os.path.exists(out) and os.path.getsize(out) > 0
+    # non-fatal: no frames -> returns False, never raises (a video failure must not abort the pipeline)
+    assert encode_frames_mp4(str(tmp_path / "nope"), str(tmp_path / "x.mp4"), log=lambda *_: None) is False

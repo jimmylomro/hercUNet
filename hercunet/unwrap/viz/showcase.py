@@ -415,9 +415,8 @@ def render_field_intro(npz_path, out_path, *, key="theta_cart",
 
 
 def _render_parallel(renderer, poses, out_path, *, fps, crf, workers, log):
-    """Render frames to PNGs across fork workers, then mux with ffmpeg."""
+    """Render frames to PNGs across fork workers, then encode to mp4 with PyAV (native libav)."""
     import multiprocessing as mp
-    import subprocess
     import tempfile
     import shutil
 
@@ -436,12 +435,8 @@ def _render_parallel(renderer, poses, out_path, *, fps, crf, workers, log):
                     log(f"  {k+1}/{n} frames  {rate:4.1f} fps  "
                         f"ETA {(n-k-1)/max(rate,1e-6):5.1f}s")
         log(f"  muxing {n} frames -> mp4")
-        subprocess.run(
-            ["ffmpeg", "-y", "-framerate", str(fps),
-             "-i", f"{framedir}/f%06d.png",
-             "-c:v", "libx264", "-crf", str(crf),
-             "-pix_fmt", "yuv420p", "-preset", "medium", out_path],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        from ..progress import encode_frames_mp4
+        encode_frames_mp4(framedir, out_path, fps=fps, crf=crf, pattern="f*.png", preset="medium", log=log)
     finally:
         shutil.rmtree(framedir, ignore_errors=True)
         _RENDER_CTX.clear()

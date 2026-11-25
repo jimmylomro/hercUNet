@@ -8,6 +8,7 @@ root with a single handler so it interleaves cleanly with the rest of hercunet.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import time
 
@@ -188,3 +189,41 @@ class ByteProgress:
         el = max(1e-6, time.time() - self._t0)
         rate = human_bytes(self.done / el)
         self.log.info(f"[{self.stage}] done · {human_bytes(self.done)} · elapsed {human_time(el)} · {rate}/s")
+
+
+def encode_frames_mp4(frames_dir, out_path, *, fps=24, crf=18, pattern="f*.png", preset=None, log=print):
+    """Encode a directory of PNG frames to an H.264 mp4 with **PyAV** — the native libav* bindings, encoding
+    **in-process** (no ffmpeg binary, no subprocess, no PATH dependency). Frames are the ``pattern`` PNGs in
+    ``frames_dir``, in sorted order.
+
+    **Non-fatal by design.** The rendered video is a vanity artifact; the real deliverables are the meshes and
+    the tifxyz. Missing frames, a missing/broken PyAV, or an encode error log a warning and return ``False``
+    instead of raising, so a video failure can never abort the pipeline. Returns ``True`` on success."""
+    import glob
+    frames = sorted(glob.glob(os.path.join(frames_dir, pattern)))
+    if not frames:
+        log(f"[video] no frames in {frames_dir}; skipping the video")
+        return False
+    try:
+        import numpy as np
+        import av
+        import imageio.v2 as imageio
+        h, w = imageio.imread(frames[0]).shape[:2]
+        w -= w % 2; h -= h % 2                                   # H.264 yuv420p requires even dimensions
+        container = av.open(out_path, mode="w")
+        try:
+            stream = container.add_stream("libx264", rate=int(round(fps)))
+            stream.width, stream.height, stream.pix_fmt = w, h, "yuv420p"
+            stream.options = {"crf": str(crf), **({"preset": preset} if preset else {})}
+            for fp in frames:
+                arr = np.ascontiguousarray(imageio.imread(fp)[:h, :w, :3])
+                for pkt in stream.encode(av.VideoFrame.from_ndarray(arr, format="rgb24")):
+                    container.mux(pkt)
+            for pkt in stream.encode():                          # flush the encoder
+                container.mux(pkt)
+        finally:
+            container.close()
+        return True
+    except Exception as e:                                       # never let the vanity video kill the run
+        log(f"[video] PyAV encode failed ({type(e).__name__}: {e}); skipping the video (meshes/tifxyz unaffected)")
+        return False
