@@ -46,3 +46,7 @@ slabcache/
 submission/all_images
 output/
 .logs/
+
+# Local run artifacts + manually-downloaded weights (never commit)
+results/
+weights/

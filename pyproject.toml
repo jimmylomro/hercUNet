@@ -102,8 +102,22 @@ hercuvit = [
     "numba>=0.59",                 # JITs the constrained-MALIS union-find for AffMALIS + distill (numpy<=2.4; auto-fallback)
     "s5cmd>=0.2",                  # S3 upload for --s3-prefix: bundles the s5cmd Go binary on PATH (platform wheels
 ]
-# everything: HercuLabels (+ its UI) + fast reader + training + inference + HercuViT. Self-referential so it never drifts.
-full = ["hercunet[herculabels,accel,train,infer,hercuvit]"]
+# HercUnwrap — spiral meshing & thermoforming of a scroll winding field (hercunet.unwrap), the `hercunwrap`
+# console script. Consumes a winding-field .npz and flattens it: marching cubes of the field's level-sets ->
+# carve/decimate -> balloon inflation -> cylinder mould -> tifxyz read-off. The field SOLVER is a separate,
+# private component and is NOT part of this release. numpy/scipy are core; this adds the meshing stack.
+# Install with `pip install -e ".[hercunwrap]"`.
+hercunwrap = [
+    "torch>=2.0",           # the XPBD balloon inflation + cylinder mould (GPU)
+    "scipy>=1.9",           # ndimage (support masks / opening / tear-mask) + sparse CG + LSCM / raster / KDTree
+    "scikit-image>=0.21",   # marching_cubes + block_reduce / label / binary ops for the masks
+    "tifffile>=2021.7",     # the tifxyz read-off writes x/y/z.tif VC3D segments
+    "libigl>=2.5",          # mesh orientation (bfs_orient) + handle carving in the meshing preprocess
+    "pymeshlab>=2022.2",    # topology-preserving QECD decimation of the carved wrap (survives the self-folded mesh)
+    "pyvista>=0.40",        # off-screen render of the inflation/mould trajectory videos (`inflate`/`mould`/`thermoform --anim`)
+]
+# everything: HercuLabels (+ its UI) + fast reader + training + inference + HercuViT + HercUnwrap. Self-referential so it never drifts.
+full = ["hercunet[herculabels,accel,train,infer,hercuvit,hercunwrap]"]
 
 [project.urls]
 Repository = "https://github.com/jimmylomro/hercUNet"
@@ -112,6 +126,7 @@ Repository = "https://github.com/jimmylomro/hercUNet"
 herculabels = "hercunet.herculabels.cli:main"
 hercunet = "hercunet.hercunet.cli:main"
 hercuvit = "hercunet.hercuvit.cli:main"
+hercunwrap = "hercunet.unwrap.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["hercunet*"]

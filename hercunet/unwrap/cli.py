@@ -1,0 +1,175 @@
+"""The standalone ``hercunwrap`` CLI — spiral meshing / thermoforming of a scroll winding field.
+
+Console script ``hercunet.unwrap.cli:main``. Takes a winding-field solve ``.npz`` and turns its integer
+level-sets into inflation-ready meshes, balloon-inflates + moulds them, and reads the whole scroll off as a
+VC3D ``tifxyz`` spiral. Subcommands: ``mesh`` / ``inflate`` / ``mould`` / ``thermoform``.
+
+The winding-field *solver* that produces the input ``.npz`` is a separate, private component and is not part
+of this CLI — ``hercunwrap`` consumes a field, it does not solve one. Any monotone-outward winding field
+(including a third-party one passed through our support masking) can drive it.
+
+argparse subparsers, kebab-case long flags, ``set_defaults(func=…)``. The ``--threads`` cap is applied first
+in every dispatch (``caps.apply_caps``) before numpy/torch import heavily.
+"""
+
+from __future__ import annotations
+
+import argparse
+
+
+# ------------------------------------------------------------------------------------ dispatchers --
+def _unwrap_mesh2(args):
+    from .caps import apply_caps
+    apply_caps(args.threads)
+    from .meshing.thermoform import mesh_step
+    mesh_step(args.npz, args.level, args.out, target_faces=args.target_faces, carve_eps=args.carve_eps,
+              decimate=not args.no_decimate, raw=args.raw)
+
+
+def _unwrap_inflate(args):
+    from .caps import apply_caps
+    apply_caps(args.threads)
+    from .meshing.thermoform import inflate_step
+    ov = {}
+    if args.steps:
+        ov["steps"] = args.steps
+    if args.pressure is not None:
+        ov["pressure"] = args.pressure
+    inflate_step(args.mesh, args.out, capverts=args.capverts, anim=args.anim,
+                 capture_every=args.capture_every, keep_traj=args.keep_traj, device=args.device, overrides=ov)
+
+
+def _unwrap_mould(args):
+    from .caps import apply_caps
+    apply_caps(args.threads)
+    from .meshing.thermoform import mould_step
+    ov = {}
+    if args.steps:
+        ov["steps"] = args.steps
+    if args.mould_scale is not None:
+        ov["mould_scale"] = args.mould_scale
+    mould_step(args.inflated, args.out, capverts=args.capverts, anim=args.anim,
+               capture_every=args.capture_every, device=args.device, overrides=ov)
+
+
+def _unwrap_thermoform(args):
+    from .caps import apply_caps
+    apply_caps(args.threads)
+    from .meshing.thermoform_multi import multi_pipeline, _parse_levels
+    multi_pipeline(args.npz, _parse_levels(args.levels), args.work, args.out, spiral=args.spiral, cw=args.cw,
+                   workers=args.workers, target_faces=args.target_faces, carve_eps=args.carve_eps,
+                   skip_mesh=args.skip_mesh, anim=args.anim, coord_space=args.coord_space,
+                   jump_factor=args.jump_factor, device=args.device, name=args.name)
+
+
+# ------------------------------------------------------------------------------------ registrars --
+def _add_threads(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--threads", type=int, default=16,
+                   help="intra-op thread cap for numpy/BLAS/torch/blosc (set before heavy import; default 16)")
+
+
+def _add_unwrap_mesh(sub):
+    p = sub.add_parser("mesh", help="field .npz -> inflation-ready single-wrap mesh (marching cubes + preprocess)",
+                       description="Marching-cubes the theta=LEVEL wrap of the (already masked: 99%% + dip-crop + "
+                                   "opening) winding field, then preprocess it to an inflation-ready genus-~0 "
+                                   "watertight mesh: largest component -> carve handles -> decimate -> cap. Writes "
+                                   "the ready PLY and a sibling _capverts.npy. --raw writes the bare MC mesh "
+                                   "(no preprocess).")
+    p.add_argument("npz", metavar="NPZ", help="field solve .npz (theta_cart + level + z0_l0; masked)")
+    p.add_argument("--level", type=int, required=True, help="integer winding level k to extract")
+    p.add_argument("--out", required=True, metavar="PLY", help="output ready PLY (writes a sibling _capverts.npy)")
+    p.add_argument("--target-faces", type=int, default=400000, dest="target_faces",
+                   help="decimation target face count (default 400k)")
+    p.add_argument("--carve-eps", type=float, default=30.0, dest="carve_eps",
+                   help="carve self-contact radius in L0 voxels (default 30)")
+    p.add_argument("--no-decimate", action="store_true", dest="no_decimate", help="keep full resolution")
+    p.add_argument("--raw", action="store_true", help="write the bare marching-cubes mesh (skip preprocess)")
+    _add_threads(p)
+    p.set_defaults(func=_unwrap_mesh2)
+
+
+def _add_unwrap_inflate(sub):
+    p = sub.add_parser("inflate", help="balloon-inflate a ready mesh (settled recipe)",
+                       description="XPBD balloon inflation of an inflation-ready PLY. The settled recipe is the "
+                                   "default. Writes the inflated PLY (+ _nocaps / _capverts / _metrics).")
+    p.add_argument("mesh", metavar="PLY", help="inflation-ready PLY (from `hercunwrap mesh`)")
+    p.add_argument("--out", required=True, metavar="PLY", help="output inflated PLY")
+    p.add_argument("--capverts", default=None, metavar="NPY", help="cap-vertex mask (sets n_orig; skip re-capping)")
+    p.add_argument("--steps", type=int, default=0, help="override step count (0 = recipe default 5000)")
+    p.add_argument("--pressure", type=float, default=None, help="override pressure (default 0.5)")
+    p.add_argument("--anim", default=None, metavar="MP4", help="render an inflation video")
+    p.add_argument("--capture-every", type=int, default=0, dest="capture_every", help="snapshot stride for --anim")
+    p.add_argument("--keep-traj", default=None, dest="keep_traj", help="persist per-frame geometry to a dir")
+    p.add_argument("--device", default="cuda", help="cuda | cpu")
+    _add_threads(p)
+    p.set_defaults(func=_unwrap_inflate)
+
+
+def _add_unwrap_mould(sub):
+    p = sub.add_parser("mould", help="mould an inflated mesh onto an ideal cylinder (settled recipe)",
+                       description="Conform an inflated PLY onto an area-matched cylinder (balloon->plastic, "
+                                   "friction-held). The settled mould recipe is the default. Writes the moulded PLY.")
+    p.add_argument("inflated", metavar="PLY", help="inflated PLY (from `hercunwrap inflate`)")
+    p.add_argument("--out", required=True, metavar="PLY", help="output moulded PLY")
+    p.add_argument("--capverts", default=None, metavar="NPY", help="cap-vertex mask (sets n_orig)")
+    p.add_argument("--steps", type=int, default=0, help="override step count (0 = recipe default 1500)")
+    p.add_argument("--mould-scale", type=float, default=None, dest="mould_scale",
+                   help="cylinder radius scale (default 1.0 = area-matched)")
+    p.add_argument("--anim", default=None, metavar="MP4", help="render a moulding video")
+    p.add_argument("--capture-every", type=int, default=0, dest="capture_every", help="snapshot stride for --anim")
+    p.add_argument("--device", default="cuda", help="cuda | cpu")
+    _add_threads(p)
+    p.set_defaults(func=_unwrap_mould)
+
+
+def _add_unwrap_thermoform(sub):
+    p = sub.add_parser("thermoform",
+                       help="field .npz -> VC3D tifxyz: FULL multi-wrap pipeline (extract N levels -> co-inflate "
+                            "+ co-mould -> whole-scroll spiral read-off)",
+                       description="The full multi-balloon thermoforming pipeline: marching-cubes + preprocess each "
+                                   "winding level, CO-inflate then CO-mould all wraps together onto concentric "
+                                   "cylinders (one continuous run + video), then read off to a VC3D tifxyz. With "
+                                   "--spiral it interpolates ONE whole-scroll spiral across the wraps; without it, one "
+                                   "cylinder segment per wrap. Spurious tears + crossing/fold faces are set to no-data.")
+    p.add_argument("npz", metavar="NPZ", help="field solve .npz (masked)")
+    p.add_argument("--levels", nargs="+", required=True,
+                   help="winding levels inner->outer: explicit list (7 8 9) OR a 'min:step:max' range (7:1:13)")
+    p.add_argument("--work", required=True, help="dir for the per-level ready + moulded PLYs and the video")
+    p.add_argument("--out", required=True, metavar="DIR", help="output dir for the tifxyz segment(s)")
+    p.add_argument("--spiral", type=float, default=None,
+                   help="windings per level-set (float, e.g. 2.0) -> ONE whole-scroll spiral; omit -> per-wrap cylinders")
+    p.add_argument("--cw", action="store_true", help="spiral clockwise (default counter-clockwise)")
+    p.add_argument("--name", default=None, help="segment name (spiral mode; default spiral_L<min>-<max>)")
+    p.add_argument("--workers", type=int, default=None,
+                   help="parallel extraction carves (default #levels; CAP for many levels -- each carve is RAM-heavy)")
+    p.add_argument("--skip-mesh", action="store_true", dest="skip_mesh", help="reuse existing ready PLYs in --work")
+    p.add_argument("--anim", action="store_true", help="render the continuous inflate+mould video into --work")
+    p.add_argument("--coord-space", default="PHerc1447/20250521151220@L0", dest="coord_space",
+                   help="VC3D coordinate space stamped in the segment meta")
+    p.add_argument("--target-faces", type=int, default=300000, dest="target_faces", help="decimation target per wrap")
+    p.add_argument("--carve-eps", type=float, default=30.0, dest="carve_eps", help="carve self-contact radius, L0 voxels")
+    p.add_argument("--jump-factor", type=float, default=8.0, dest="jump_factor",
+                   help="tifxyz tear-mask: drop cells jumping > this x median spacing (0 = off)")
+    p.add_argument("--device", default="cuda", help="cuda | cpu")
+    _add_threads(p)
+    p.set_defaults(func=_unwrap_thermoform)
+
+
+def main(argv=None) -> None:
+    """The ``hercunwrap`` console script: spiral meshing / thermoforming of a scroll winding field."""
+    p = argparse.ArgumentParser(
+        prog="hercunwrap",
+        description="Spiral meshing & thermoforming of a carbonised-scroll winding field: marching-cubes the "
+                    "field's level-sets, balloon-inflate + mould each wrap, read the scroll off as a VC3D spiral. "
+                    "Consumes a winding field (.npz); the field solver itself is not part of this release.")
+    cmds = p.add_subparsers(dest="command", metavar="<command>", required=True)
+    _add_unwrap_mesh(cmds)
+    _add_unwrap_inflate(cmds)
+    _add_unwrap_mould(cmds)
+    _add_unwrap_thermoform(cmds)
+    args = p.parse_args(argv)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
