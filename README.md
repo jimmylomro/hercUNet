@@ -19,7 +19,8 @@ instances.
 🧠 **[HercuLabels](#-herculabels--unsupervised-pseudo-labels)** — unsupervised pseudo-labels (the training corpus)  
 🧠 **[HercUNet](#-hercunet--the-iterative-refiner)** — the iterative sheet refiner  
 🧠 **[HercuViT](#-hercuvit--sheet-segmentation-on-a-frozen-µct-encoder)** — sheet segmentation on a frozen µCT encoder  
-🧵 **[Stitcher](#-stitcher--cross-window-instance-assembly)** — learned cross-window instance stitching
+🧵 **[Stitcher](#-stitcher--cross-window-instance-assembly)** — learned cross-window instance stitching  
+🌀 **[HercUnwrap](#-hercunwrap--spiral-meshing--thermoforming)** — unroll a winding field to a flat spiral by thermoforming
 
 ![The iterative refiner across passes (magenta) versus the m7 baseline (blue), on a 2 mm cross-section of PHerc1447.](submission/images/banner-PHerc1447-m7-passes.jpg)
 
@@ -185,6 +186,27 @@ Methodology: **[submission/writeup/hercuvit-stitcher.md](submission/writeup/herc
 
 ---
 
+## 🌀 HercUnwrap — spiral meshing & thermoforming
+
+Detecting and separating the sheets is only half the problem — to actually read the text, the scroll still has to
+be **unrolled**. `hercunwrap` turns a scroll **winding field** into a flattened **`tifxyz` segment** (openable in
+VC3D) by *thermoforming*: it takes a wrap (`θ = k`) out of the field as a surface mesh and flattens it by a
+**physical relaxation** — inflate it like a balloon to de-fold it, mould it onto an ideal cylinder, then read the
+regular `(θ, z)` lattice back through the preserved vertex correspondence to the original scroll `xyz`. All the
+nested wraps are co-inflated and co-moulded **together** so the whole scroll reads off as **one continuous
+spiral**, with tear/fold masking and hole in-painting.
+
+> **The winding field is the input, not part of this tool.** Any monotone-outward, ≈1-per-wrap field works —
+> including a **third-party** one, brought in and body-masked with `import-field` + `mask` (e.g. a released LimeGS
+> field). The solver that produces *our own* winding field is a **separate, private component and is withheld from
+> this release** (see the write-up, Part I).
+
+→ Guide: **[docs/hercunwrap.md](docs/hercunwrap.md)** (the `hercunwrap` CLI — `import-field` / `mask` / `mesh` /
+`inflate` / `mould` / `thermoform` / `vc3d-zarr`, and a coordinate/resolution primer for bringing in any field) ·
+Methodology: **[submission/writeup/hercunwrap.md](submission/writeup/hercunwrap.md)**
+
+---
+
 ## ⚙️ Shared foundation — the streaming data layer
 
 All three contributions read through one streaming layer for teravoxel OME-Zarr: chunk-aligned parallel fetch, an
@@ -204,6 +226,7 @@ the data layer has its own guide under [`docs/`](docs/):
 - **[HercUNet — training](docs/training.md)** · **[HercUNet — inference](docs/infer.md)** — the refiner chain + the iterative full-volume driver.
 - **[HercuViT](docs/hercuvit.md)** — the frozen-encoder sheet segmenter.
 - **[Stitcher](docs/stitcher.md)** — the cross-window instance stitcher (`labels create` / `stitcher train` / `stitcher infer`), the affinities `.asv` table, and VC3D auto-stitch.
+- **[HercUnwrap](docs/hercunwrap.md)** — spiral meshing & thermoforming: unroll a winding field to a flat `tifxyz` (consumes a field — the solver is a separate, private component; bring in a third-party field with `import-field` + `mask`).
 - **Reorg note:** **[docs/hercuvit-migration.md](docs/hercuvit-migration.md)** — old→new module paths, CLI rename, install extras.
 
 ## Status
