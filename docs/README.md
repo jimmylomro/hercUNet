@@ -35,12 +35,14 @@ pip install .                      # core: the streaming data layer only
 pip install ".[herculabels]"       # HercuLabels: stage-1 label generation + the Qt editor
 pip install ".[hercuvit]"          # HercuViT: Dinovol sheet segmentation
 pip install ".[train]" ".[infer]"  # HercUNet: the nnU-Net refiner (training + inference)
+pip install ".[hercunwrap]"        # HercUnwrap: spiral meshing & thermoforming (consumes a winding field)
 pip install ".[full]"              # everything
 ```
 
 Add `-e` for an editable install when editing the code; `pipenv install` works too (the `Pipfile` pins Python
 3.12). After install the console scripts are **`herculabels …`** (stage 1), **`hercunet …`** (train/infer, stages
-2–3) and **`hercuvit …`**. Stages 2–3 (and HercuViT training) need an **NVIDIA GPU**.
+2–3), **`hercuvit …`**, and **`hercunwrap …`** (spiral meshing & thermoforming). Stages 2–3, HercuViT training,
+and the HercUnwrap inflation/mould need an **NVIDIA GPU**.
 
 > **Note — reuse an existing CUDA `torch`.** The heavy extras pull a default `torch` wheel. If your machine already
 > has a working CUDA `torch` you want to keep (common on GPU pods, or a curated local env), install into a venv
@@ -61,6 +63,7 @@ See **[training.md](training.md)** for the stage-2 walk-through and **[herculabe
 | `hercuvit` | torch, timm, einops, scipy, matplotlib, tifffile, numba, blosc2, zarr, huggingface_hub, pyyaml | **HercuViT** — Dinovol sheet segmentation (`hercuvit …`) — CUDA GPU for training |
 | `train` | nnunetv2==2.8.1 + torch, scipy, tifffile, huggingface_hub, acvl-utils, cc3d, numba, blosc2, pyyaml | **HercUNet** stage-2 refiner training (`hercunet train …`) — CUDA GPU |
 | `infer` | nnunetv2==2.8.1 + torch, scipy, numba, huggingface_hub, s5cmd | **HercUNet** stage-3 full-volume inference (`hercunet infer …`) — CUDA GPU |
+| `hercunwrap` | torch, scipy, scikit-image, tifffile, libigl, pymeshlab, pyvista, matplotlib, trimesh, imageio, av | **HercUnwrap** — spiral meshing & thermoforming of a winding field (`hercunwrap …`) — CUDA GPU for inflation/mould |
 | `accel` | obstore | a faster native (non-boto) S3 reader |
 | `full` | herculabels + hercuvit + train + infer + accel | everything |
 | `dev` | pytest | the test suite |
@@ -178,6 +181,25 @@ hercunet infer single-instance --model-hf jimmylomro/hercunet-v0 PHerc1447 \
 
 Full walk-through, the smoke-test recipe, and all flags are in **[infer.md](infer.md)**.
 
+### HercUnwrap — spiral meshing & thermoforming (`hercunwrap …`)
+
+A separate downstream track: unroll a scroll **winding field** into a flattened `tifxyz` by *thermoforming*
+(marching-cubes a wrap → balloon-inflate → cylinder-mould → read-off). The field is the **input** — the solver
+that produces it is a separate, private component — so you either supply your own field or bring a third-party one
+in with `import-field` + `mask`.
+
+| Command | Purpose |
+|---|---|
+| `import-field … [--l0-voxel-um F]` | a third-party winding-field zarr → our thermoform npz, registered to the scan's L0 |
+| `mask … [--no-axial-crop]` | confine a dense field to the papyrus body with any material volume (sheet preds **or** raw CT) |
+| `thermoform … --levels … [--spiral W]` | the full pipeline: extract level-sets → co-inflate + co-mould → whole-scroll spiral `tifxyz` |
+| `mesh` / `inflate` / `mould` | the stages as separate commands, to iterate on one without re-running the rest |
+| `vc3d-zarr … --ref-scan …` | encode a field npz as a VC3D **volume overlay** to eyeball coordinates / masking first |
+
+Needs the **`hercunwrap`** extra and a CUDA GPU (inflation/mould). Full usage — including a **coordinate /
+resolution primer** for bringing in any field and the crucial **`--levels` / `--spiral`** relationship — is in
+**[hercunwrap.md](hercunwrap.md)**.
+
 ## Library — the data layer
 
 Voxels are read through a streaming multiscale OME-Zarr **data layer** (backends, chunk-aligned parallel
@@ -194,6 +216,7 @@ reads, an on-disk cache, prefetch, material tiling), configured via `HERCUNET_*`
 | **[infer.md](infer.md)** | **Stage 3 inference** — the `hercunet infer` single-instance (local multi-GPU) / multi-instance (pods) commands, iterative Jacobi refinement with the Gaussian blend, OME-Zarr output, and the small-cube smoke test. | ✅ available |
 | **[hercuvit.md](hercuvit.md)** | **HercuViT** — the frozen-encoder sheet instance-segmenter: the `hercuvit infer` CLI, per-window sheet-mesh fit, and the compact `.asv` sheet store. | ✅ available |
 | **[stitcher.md](stitcher.md)** | **Cross-window stitcher** — `hercuvit infer --store-embeddings`, `hercuvit labels create` (self-supervised samples), `hercuvit stitcher train`, and `hercuvit stitcher infer` (writes the signed `affinities` edge table into the `.asv`); consumed by VC3D's affinity colouring + auto-stitch. | ✅ available |
+| **[hercunwrap.md](hercunwrap.md)** | **HercUnwrap** — spiral meshing & thermoforming: the `hercunwrap` CLI (`import-field` / `mask` / `mesh` / `inflate` / `mould` / `thermoform` / `vc3d-zarr`), a coordinate/resolution primer for bringing in any field, the `--levels`/`--spiral` relationship, the masking quirks, and VC3D ingest. The field **solver** is private and not included. | ✅ available |
 
 The **methodology** for stage 1 (how the labels are derived — meshlets, slab, contrastive embedding,
 probeom, medial fit, confidence, and the ablation validating it) is the research write-up
@@ -212,3 +235,7 @@ HercuViT is a parallel track (frozen-encoder sheet segmentation, not the `hercun
 
 6. **[hercuvit.md](hercuvit.md)** — segment a volume into per-window sheet meshes (`hercuvit infer`) + the `.asv` store.
 7. **[stitcher.md](stitcher.md)** — assemble those per-window sheets across windows (`hercuvit labels create` → `stitcher train` → `stitcher infer`), and the affinities `.asv` table.
+
+HercUnwrap is a separate downstream track (unrolling a winding field into a flat sheet, not sheet detection):
+
+8. **[hercunwrap.md](hercunwrap.md)** — thermoform a winding field into a flat `tifxyz` (`import-field` → `mask` → `thermoform`), and encode a field as a VC3D overlay (`vc3d-zarr`). The field solver is private and not included.

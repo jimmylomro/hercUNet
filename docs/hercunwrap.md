@@ -222,9 +222,13 @@ resized to the field grid and z is scaled by the physical voxel ratio.
 pipenv run hercunwrap import-field  field.zarr  limegs.npz  --l0-voxel-um 2.4
 pipenv run hercunwrap mask          limegs.npz  <paris4-CT.zarr>  --no-axial-crop  --out limegs_masked.npz
 pipenv run hercunwrap thermoform    limegs_masked.npz \
-  --levels <band within theta>  --spiral 2.0  --work ./work --out ./seg \
+  --levels 0:1:9  --spiral 1.0  --work ./work --out ./seg \
   --coord-space "PHercParis4/20260411134726@L0"
 ```
+
+(`--spiral 1.0` because the imported θ is in winding units and the `--levels` step is 1 — see the ⚠️ `--levels` /
+`--spiral` note under **`hercunwrap thermoform`** in §A. Pick the `0:1:9` band anywhere inside his θ range
+`[−137, +34]`.)
 
 (`--no-axial-crop` because the open-data Paris 4 volume is a `…-masked.zarr` with the holder already removed — see
 the warning above.) To eyeball the masked field as a volume overlay first, encode it with
@@ -269,10 +273,47 @@ Runs all stages with the **settled recipes as defaults**, so a bare command repr
 marching-cubes + topology repair of each level, co-inflation of all wraps coupled by inter-mesh springs,
 co-mould onto concentric cylinders, then the diffeomorphism read-off (cleanup + tear/crossing masks + in-paint).
 
-- `--levels` (mandatory): inner→outer winding levels, an explicit list (`7 8 9`) OR a `min:step:max` range
-  (`3:10` = inclusive 3..10 = 8 wraps).
-- `--spiral F`: windings per level-set (float, e.g. `2.2`) → ONE whole-scroll spiral lattice; omit → one cylinder
-  segment per wrap. `--cw` flips the winding sense (default CCW).
+> **⚠️⚠️ READ THIS — `--levels` and `--spiral` are DIFFERENT axes; set them consistently or the spiral winds
+> wrong. ⚠️⚠️**
+>
+> - **`--levels min:step:max`** selects which **field θ iso-levels (level-sets)** to marching-cubes into sheet
+>   surfaces — one surface per `θ = k`. **The winding field is signed and continuous:** it runs from some negative
+>   value to some positive one (LimeGS Paris 4: **θ ∈ [−137.3, +34.6]**), so a "level" is a **field value, not a
+>   winding index.** Pick a band inside the field's **own** range, `step` apart. (Explicit list `7 8 9`, or a
+>   `min:step:max` range: `3:10` = 3,4,…,10; `0:2:9` = 0,2,4,6,8,10.)
+> - **`--spiral W`** is how many **windings — full 2π turns —** the read-off lays down **between each adjacent pair
+>   of extracted level-sets**; the whole-scroll spiral then spans `(#levels − 1) × W` turns. **Omit `--spiral`** and
+>   there is no spiral — you get one plain cylinder segment per level instead. `--cw` flips the sense (default CCW).
+> - **The two MUST agree:** `W` must be the **true number of windings between your adjacent `--levels`**, which
+>   depends on **how the field maps θ → windings**:
+>   - **A field brought in with `import-field`** has **`θ = φ / sheet_step`, so θ is already in winding units — one
+>     winding per unit θ.** The `--levels` **step** is then exactly the number of windings between adjacent
+>     extracted surfaces, so **`--spiral` must equal the step:**
+>     - **`--levels 0:1:9 --spiral 1.0`** — extract **every** winding surface (θ = 0,1,…,9); the read-off lays **1**
+>       full turn between each adjacent pair.
+>     - **`--levels 0:2:9 --spiral 2.0`** — extract **every other** winding (θ = 0,2,4,6,8,10); adjacent surfaces
+>       are now **2 windings apart**, so the read-off must lay **2** full turns between each → the spiral needs
+>       `--spiral 2.0`. You get **half as many anchor meshes** (faster, lighter on RAM/GPU), but more of the spiral
+>       is **interpolated** between them, so it relies more on the co-mould blend staying accurate across 2 turns —
+>       a finer step (more surfaces) is more faithful but heavier.
+>
+>     **In general `--spiral = step` for a winding-unit field, and the whole spiral spans the same θ-range either
+>     way (`(#levels−1) × step`).** The bug to avoid is a **mismatch**: `--levels 0:2:9 --spiral 1.0` draws only
+>     **half** the real turns (under-wound — the sheets won't close up), and `--levels 0:1:9 --spiral 2.0` draws
+>     **double** (over-wound — it winds past itself).
+>
+>     **The field's `sheet_step` (LimeGS ≈ 1.19) is ALREADY applied by the import** — do **not** pass it again as
+>     `--spiral`, or the spiral over-winds by that factor (the common mistake). So LimeGS Paris 4 is `--levels
+>     0:1:9 --spiral 1.0`, **not** `--spiral 1.19`.
+>   - **A field whose θ is NOT 1-per-winding** (e.g. our own solver's native field, used in the example above)
+>     needs `W = step × (windings per unit θ)` for that field — a field-specific number, which is why the settled
+>     example uses `--spiral 2.2`.
+
+- `--levels` (mandatory): the **field θ iso-levels** to extract, inner→outer — list (`7 8 9`) or `min:step:max`
+  range (`3:10`). **Field values, not winding indices** — see the ⚠️ note above.
+- `--spiral W`: windings per **adjacent level-set gap** → ONE whole-scroll spiral; omit → one cylinder per level.
+  For an `import-field` npz this is just the **`--levels` step** (the example's `2.2` is for our own field). See
+  the ⚠️ note. `--cw` flips the winding sense.
 - `--work`: holds the per-level `ready_*`/moulded PLYs and (with `--anim`) the continuous inflate+mould video.
 - `--anim`: render the continuous inflate→mould trajectory video into `--work`.
 - `--workers`: parallel extraction carves (default = #levels; each carve is RAM-heavy → CAP for many levels).

@@ -201,6 +201,8 @@ spiral**, with tear/fold masking and hole in-painting.
 > field). The solver that produces *our own* winding field is a **separate, private component and is withheld from
 > this release** (see the write-up, Part I).
 
+**Install** the `hercunwrap` extra — `pip install ".[hercunwrap]"` (needs a CUDA GPU for the inflation/mould).
+
 → Guide: **[docs/hercunwrap.md](docs/hercunwrap.md)** (the `hercunwrap` CLI — `import-field` / `mask` / `mesh` /
 `inflate` / `mould` / `thermoform` / `vc3d-zarr`, and a coordinate/resolution primer for bringing in any field) ·
 Methodology: **[submission/writeup/hercunwrap.md](submission/writeup/hercunwrap.md)**
