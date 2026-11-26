@@ -17,7 +17,7 @@ import time
 import numpy as np
 
 from .handle_removal import read_ply
-from .thermoform import mesh_step, INFLATE_DEFAULTS, MOULD_DEFAULTS
+from .thermoform import mesh_step, INFLATE_DEFAULTS, MOULD_DEFAULTS, voxel_um_from_npz
 from .inflate_multi import run_multi, run_multi_mould, run_multi_inflate_mould
 
 
@@ -113,13 +113,13 @@ def _load(ready, capv):
 
 
 def multi_inflate(ready_list, out, *, anim=None, capture_every=0, keep_traj=None, device="cuda",
-                  steps=5000, ramp=500, overrides=None, log=_log):
+                  steps=5000, ramp=500, voxel_um=8.64, overrides=None, log=_log):
     """Co-inflate the preprocessed ready meshes (radial order). ``overrides`` -> MultiInflator kwargs (pressure,
     inter_frac, inter_compliance, inter_tension_compliance, ...)."""
     meshes = [_load(r, c) for (r, c) in ready_list]
     log(f"co-inflating {len(meshes)} nested wraps: verts {[len(V) for (V, F, n) in meshes]}")
     return run_multi(meshes, steps=steps, ramp=ramp, out=out, anim=anim, capture_every=capture_every,
-                     keep_traj=keep_traj, device=device, log=log, **(overrides or {}))
+                     keep_traj=keep_traj, device=device, voxel_um=voxel_um, log=log, **(overrides or {}))
 
 
 # MultiInflator kwargs taken from the settled single-wrap mould recipe (MOULD_DEFAULTS), minus the loop controls
@@ -131,7 +131,7 @@ _MOULD_KW = ("pressure", "substeps", "edge_compliance", "edge_compliance_power",
 
 
 def multi_mould(mould_in, out, *, anim=None, capture_every=0, keep_traj=None, device="cuda",
-                overrides=None, log=_log):
+                voxel_um=8.64, overrides=None, log=_log):
     """Co-mould the per-mesh INFLATED (de-folded) wraps (e.g. coinflate789_m{0,1,2}.ply) onto CONCENTRIC cylinders.
     ``mould_in`` = list of inflated PLYs in radial order; each PLY's ``_capverts.npy`` sibling sets n_orig."""
     ready_list = [(p, p.replace(".ply", "_capverts.npy")) for p in mould_in]
@@ -141,11 +141,12 @@ def multi_mould(mould_in, out, *, anim=None, capture_every=0, keep_traj=None, de
     rec = {k: MOULD_DEFAULTS[k] for k in _MOULD_KW if k in MOULD_DEFAULTS}
     rec.update(overrides or {})                                   # inter-spring kwargs fall through to defaults
     return run_multi_mould(meshes, steps=MOULD_DEFAULTS["steps"], ramp=MOULD_DEFAULTS["ramp"], out=out, anim=anim,
-                           capture_every=capture_every, keep_traj=keep_traj, device=device, log=log, **rec)
+                           capture_every=capture_every, keep_traj=keep_traj, device=device, voxel_um=voxel_um,
+                           log=log, **rec)
 
 
 def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_traj=None, device="cuda",
-                        inflate_overrides=None, log=_log):
+                        voxel_um=8.64, inflate_overrides=None, log=_log):
     """ONE continuous co-inflation -> co-mould of the preprocessed nested wraps (new concentric P90 cylinders, axis
     LOCKED across both phases), captured in a shared world frame and rendered as a SINGLE continuous video. Each
     phase keeps its exact settled standalone recipe (INFLATE_DEFAULTS / MOULD_DEFAULTS); only the cylinder radii +
@@ -156,7 +157,7 @@ def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_tra
     inflate_kw.update(inflate_overrides or {})
     mould_kw = {k: MOULD_DEFAULTS[k] for k in _MOULD_KW if k in MOULD_DEFAULTS}   # inter-spring kwargs fall to defaults
     return run_multi_inflate_mould(meshes, out=out, anim=anim, capture_every=capture_every, keep_traj=keep_traj,
-                                   device=device, log=log, inflate_kw=inflate_kw, mould_kw=mould_kw,
+                                   device=device, voxel_um=voxel_um, log=log, inflate_kw=inflate_kw, mould_kw=mould_kw,
                                    inflate_steps=INFLATE_DEFAULTS["steps"], inflate_ramp=INFLATE_DEFAULTS["ramp"],
                                    mould_steps=MOULD_DEFAULTS["steps"], mould_ramp=MOULD_DEFAULTS["ramp"])
 
@@ -164,7 +165,7 @@ def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_tra
 def multi_pipeline(npz, levels, work, out, *, spiral=None, cw=False, workers=None, target_faces=300000,
                    carve_eps=30.0, skip_mesh=False, anim=False, capture_every=25,
                    coord_space="PHerc1447/20250521151220@L0", jump_factor=8.0, device="cuda",
-                   name=None, inflate_overrides=None, inpaint=True, log=_log):
+                   name=None, inflate_overrides=None, inpaint=True, voxel_um=None, log=_log):
     """FULL multi-balloon thermoforming pipeline: field .npz -> extract+preprocess N winding levels -> co-inflate
     then co-mould all wraps together (ONE continuous run + video) -> read-off to VC3D tifxyz. With ``spiral`` (float
     windings per level-set) it interpolates ONE whole-scroll spiral across the wraps; without it, one cylinder
@@ -172,6 +173,7 @@ def multi_pipeline(npz, levels, work, out, *, spiral=None, cw=False, workers=Non
     Returns the segment dir (spiral) or list of dirs (per-wrap)."""
     from .flatten import read_off_from_plys
     os.makedirs(work, exist_ok=True); os.makedirs(out, exist_ok=True)
+    voxel_um = voxel_um if voxel_um is not None else voxel_um_from_npz(npz)   # override, else field npz, else 8.64
     if skip_mesh:
         ready = [(os.path.join(work, f"ready_L{lv:g}.ply"), os.path.join(work, f"ready_L{lv:g}_capverts.npy"))
                  for lv in levels]
@@ -179,12 +181,14 @@ def multi_pipeline(npz, levels, work, out, *, spiral=None, cw=False, workers=Non
         ready = multi_mesh(npz, levels, work, target_faces=target_faces, carve_eps=carve_eps, workers=workers, log=log)
     mould_base = os.path.join(work, "thermoform")                       # moulded PLYs + video live in --work
     multi_inflate_mould(ready, mould_base + ".ply", anim=(mould_base + ".mp4") if anim else None,
-                        capture_every=capture_every, device=device, inflate_overrides=inflate_overrides, log=log)
+                        capture_every=capture_every, device=device, voxel_um=voxel_um,
+                        inflate_overrides=inflate_overrides, log=log)
     moulded = [f"{mould_base}_m{i}.ply" for i in range(len(levels))]    # written by run_multi_inflate_mould
     orig = [r for r, _ in ready]; capv = [c for _, c in ready]
     nm = name or (f"spiral_L{levels[0]}-{levels[-1]}" if spiral is not None else None)
     seg = read_off_from_plys(moulded, orig, capv, out, nm, spiral=spiral, cw=cw,
-                             coord_space=coord_space, jump_factor=jump_factor, inpaint=inpaint, log=log)
+                             coord_space=coord_space, jump_factor=jump_factor, voxel_um=voxel_um,
+                             inpaint=inpaint, log=log)
     log(f"[thermoform] DONE -> {seg}")
     if spiral is not None:
         vol = coord_space.split("/")[1].split("@")[0]
@@ -235,6 +239,9 @@ def main():
                     help="mould: cosine ramp-down the AXIAL pressure component 1.0->floor over the run (e.g. 0.0 = "
                          "axial push fully off by the end; default off/1.0). Radial push onto the wall is kept.")
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--voxel-um", type=float, default=None, dest="voxel_um",
+                    help="L0 um per voxel of the source scan (default: read from the field npz's voxel_um key, "
+                         "else 8.64 = PHerc1447/0175A). Sets every mm/um readout + the mould min-gap floor.")
     # re-render from a kept trajectory (no sim): --anim is the output mp4
     ap.add_argument("--rerender-traj", default=None, help="skip sim; re-render an mp4 from this --keep-traj dir")
     ap.add_argument("--rerender-mode", choices=["combined", "grid"], default="combined",
@@ -269,7 +276,7 @@ def main():
         if a.axial_pressure_floor is not None:
             ov["axial_pressure_floor"] = a.axial_pressure_floor
         multi_mould(a.mould_in, a.out, anim=a.anim, capture_every=a.capture_every, keep_traj=a.keep_traj,
-                    device=a.device, overrides=ov)
+                    device=a.device, voxel_um=(a.voxel_um if a.voxel_um is not None else 8.64), overrides=ov)
         return
 
     if a.skip_mesh:
@@ -282,8 +289,9 @@ def main():
         return
     ov = dict(pressure=a.pressure, inter_frac=a.inter_frac,
               inter_compliance=a.inter_compliance, inter_tension_compliance=a.inter_tension_compliance)
+    vum = a.voxel_um if a.voxel_um is not None else voxel_um_from_npz(a.npz)
     multi_inflate(ready, a.out, anim=a.anim, capture_every=a.capture_every, keep_traj=a.keep_traj,
-                  device=a.device, steps=a.steps, ramp=a.ramp, overrides=ov)
+                  device=a.device, steps=a.steps, ramp=a.ramp, voxel_um=vum, overrides=ov)
 
 
 if __name__ == "__main__":

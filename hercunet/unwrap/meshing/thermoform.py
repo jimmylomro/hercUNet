@@ -53,6 +53,25 @@ def _n_orig(capverts):
     return int(np.argmax(m)) if m.any() else len(m)
 
 
+def voxel_um_from_npz(npz_path, default=8.64):
+    """um per **world voxel** for the thermoform pipeline -- the one physical scale it needs (every mm/um readout
+    and the mould min-gap floor derive from it).
+
+    SUBTLE: the solve (and ``field_import``) store ``voxel_um`` = the field node **pitch** in um (e.g. 138.24 =
+    8.64 um x 2**4 for a level-4 1447 field; ``showcase`` reads it as the grid-node spacing). But ``grid_to_world``
+    already rescales grid nodes by ``s = 2**level`` into L0 voxels, so what the sim/read-off need is um per L0
+    voxel = ``pitch / 2**level`` (138.24/16 = 8.64). So we divide the stored pitch back down by the npz ``level``.
+    A field with no stored pitch -> ``default`` (8.64 um = the PHerc1447 / 0175A L0, leaving those runs unchanged)."""
+    try:
+        with np.load(npz_path) as d:
+            if "voxel_um" in d.files:
+                lvl = int(np.asarray(d["level"])) if "level" in d.files else 0
+                return float(np.asarray(d["voxel_um"])) / float(1 << lvl)   # pitch -> um per L0 world voxel
+    except Exception:
+        pass
+    return float(default)
+
+
 def _solve(V, F, out, n_orig, defaults, overrides, *, anim=None, capture_every=0, keep_traj=None,
            device="cuda", log=_log):
     """Run the XPBD solver (inflate OR mould) with a settled default recipe + optional overrides."""
@@ -119,7 +138,7 @@ def mould_step(inflated_ply, out, *, capverts=None, anim=None, capture_every=0, 
 
 
 def readoff_step(moulded_ply, ready_ply, capverts, out_dir, name, *, coord_space=COORD_SPACE,
-                 jump_factor=8.0, log=_log):
+                 jump_factor=8.0, voxel_um=8.64, log=_log):
     """Invert the diffeomorphism to a VC3D tifxyz segment: isometric-unroll the moulded cylinder, rasterise the
     ORIGINAL (ready) scroll xyz onto the (u,v) grid, tear-mask handle artifacts. Returns the segment dir."""
     from .flatten import read_off_segment
@@ -129,7 +148,7 @@ def readoff_step(moulded_ply, ready_ply, capverts, out_dir, name, *, coord_space
     if len(Vc) != len(V0):
         raise SystemExit(f"[readoff] vertex-count mismatch moulded {len(Vc)} vs ready {len(V0)} (not the same mesh)")
     return read_off_segment(Vc, V0, F, n_orig, out_dir, name, coord_space=coord_space,
-                            jump_factor=jump_factor, log=log)
+                            jump_factor=jump_factor, voxel_um=voxel_um, log=log)
 
 
 def thermoform(npz, level, out_dir, name, *, coord_space=COORD_SPACE, keep=None, target_faces=400000,
@@ -142,6 +161,7 @@ def thermoform(npz, level, out_dir, name, *, coord_space=COORD_SPACE, keep=None,
     work = keep or tempfile.mkdtemp(prefix="thermoform_")
     os.makedirs(work, exist_ok=True)
     os.makedirs(out_dir, exist_ok=True)
+    voxel_um = voxel_um_from_npz(npz)                             # L0 um/voxel from the field (8.64 for our scans)
     t0 = time.time()
     try:
         ready = os.path.join(work, "ready.ply")
@@ -156,7 +176,7 @@ def thermoform(npz, level, out_dir, name, *, coord_space=COORD_SPACE, keep=None,
                    anim=(os.path.join(out_dir, name + "_mould.mp4") if anim else None),
                    capture_every=(25 if anim else 0), overrides=mould_overrides)
         seg = readoff_step(moulded, ready, ready_cap, out_dir, name, coord_space=coord_space,
-                           jump_factor=jump_factor, log=log)
+                           jump_factor=jump_factor, voxel_um=voxel_um, log=log)
         log(f"[thermoform] DONE -> {seg} in {time.time() - t0:.0f}s"
             f"{'' if keep else ' (intermediates discarded; --keep to retain)'}")
         return seg

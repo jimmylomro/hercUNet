@@ -93,7 +93,7 @@ def _clean_params(method, radial_k, stretch_ratio, contamination, seed):
 
 def spiral_cleanup_mask(simplices, uv, V_out, r, Rw, *, extra_out=None, method="robust",
                         radial_k=4.0, stretch_ratio=8.0, contamination=0.02,
-                        seed=0, log=print, tag=""):
+                        seed=0, voxel_um=8.64, log=print, tag=""):
     """Flag poorly-solved spiral samples by two geometric criteria (shared by the
     actual read-off AND the viz), returning (tri_bad (T,), vert_bad (nV,)) to drop:
 
@@ -119,7 +119,7 @@ def spiral_cleanup_mask(simplices, uv, V_out, r, Rw, *, extra_out=None, method="
     frames = [np.asarray(V_out, float)] + ([np.asarray(e, float) for e in extra_out]
                                            if extra_out else [])
     nV, T = len(uv), len(s)
-    mm = 8.64e-3                                                  # L0 vox -> mm
+    mm = voxel_um * 1e-3                                          # L0 vox -> mm (scan-dependent; 8.64 = PHerc1447)
     resid = np.abs(np.asarray(r, float) - float(Rw)) if r is not None else np.zeros(nV)
     # per-triangle MAX over its 3 edges of (deformed / ideal) edge length -- the worst
     # spurious link the triangle uses (deformed length = max over frames).
@@ -166,7 +166,7 @@ class _TriInterp:
     through the SAME triangulation (what the render animates on -- not a reimpl)."""
 
     def __init__(self, u, v, V3, seam=None, hole_factor=8.0, *, clean=None,
-                 r=None, Rw=None, clean_extra=None, log=print, tag=""):
+                 r=None, Rw=None, clean_extra=None, voxel_um=8.64, log=print, tag=""):
         from scipy.spatial import Delaunay
         pts = np.stack([np.asarray(u, float), np.asarray(v, float)], 1)
         self.dt = dt = Delaunay(pts)
@@ -180,7 +180,7 @@ class _TriInterp:
         self.V3 = np.asarray(V3, float)
         if clean:
             tri_bad, _ = spiral_cleanup_mask(s, pts, self.V3, r, Rw, extra_out=clean_extra,
-                                             log=log, tag=tag, **clean)
+                                             voxel_um=voxel_um, log=log, tag=tag, **clean)
             bad = bad | tri_bad
         self.bad = bad
 
@@ -209,13 +209,13 @@ class _TriInterp:
 
 
 def _make_tri_interp(u, v, V3, seam=None, hole_factor=8.0, *, clean=None,
-                     r=None, Rw=None, clean_extra=None, log=print, tag=""):
+                     r=None, Rw=None, clean_extra=None, voxel_um=8.64, log=print, tag=""):
     """Build the shared read-off triangulation primitive (see ``_TriInterp``)."""
     return _TriInterp(u, v, V3, seam=seam, hole_factor=hole_factor, clean=clean,
-                      r=r, Rw=Rw, clean_extra=clean_extra, log=log, tag=tag)
+                      r=r, Rw=Rw, clean_extra=clean_extra, voxel_um=voxel_um, log=log, tag=tag)
 
 
-def rasterize(V, F, uv, target_cells=None, seam=None, *, clean=None, r=None, Rw=None, log=print):
+def rasterize(V, F, uv, target_cells=None, seam=None, *, clean=None, r=None, Rw=None, voxel_um=8.64, log=print):
     """Rasterise the mesh onto a regular (u,v) grid, RESPECTING faces (holes/outside -> no-data) and the angular
     seam (faces spanning > seam/2 in u are dropped). Grid cell = the mesh's native edge length in (u,v), so the grid
     face size matches the mesh. ``clean`` (+ ``r``/``Rw``) forwards the spiral cleanup to the triangulation. Returns
@@ -225,7 +225,7 @@ def rasterize(V, F, uv, target_cells=None, seam=None, *, clean=None, r=None, Rw=
     el = float(np.median(np.linalg.norm(uv[F[:, 1]] - uv[F[:, 0]], axis=1)))
     cell = el if not target_cells else float(np.sqrt(span[0] * span[1] / target_cells))
     W = max(int(round(span[0] / cell)), 2); H = max(int(round(span[1] / cell)), 2)
-    f = _make_tri_interp(uv[:, 0], uv[:, 1], V, seam=seam, clean=clean, r=r, Rw=Rw, log=log)
+    f = _make_tri_interp(uv[:, 0], uv[:, 1], V, seam=seam, clean=clean, r=r, Rw=Rw, voxel_um=voxel_um, log=log)
     uu = lo[0] + (np.arange(W) + 0.5) / W * span[0]
     vv = lo[1] + (np.arange(H) + 0.5) / H * span[1]
     UU, VV = np.meshgrid(uu, vv)
@@ -485,7 +485,7 @@ def _write_readoff(out_dir, name, X, Y, Z, *, scale, coord_space, inpaint, inpai
 
 def read_off_segment(moulded_V, orig_V, F, n_orig, out_dir, name, *, coord_space, frame=None,
                      target_cells=None, jump_factor=8.0, clean_method="robust", radial_k=4.0,
-                     stretch_ratio=8.0, contamination=0.02, clean_seed=0,
+                     stretch_ratio=8.0, contamination=0.02, clean_seed=0, voxel_um=8.64,
                      inpaint=True, inpaint_iters=64, log=print):
     """One plain CYLINDER tifxyz for a single wrap: unroll (u,v)=(R*theta, z) about ``frame`` (the SHARED axis;
     if None it is fit from this wrap alone), branch cut in the largest angular gap, rasterise the ORIGINAL scroll
@@ -506,7 +506,7 @@ def read_off_segment(moulded_V, orig_V, F, n_orig, out_dir, name, *, coord_space
     log(f"[cyl] {name}: R={R:.1f} z[{z.min():.0f},{z.max():.0f}] theta-span {np.degrees(theta.max()-theta.min()):.0f}deg")
     clean = _clean_params(clean_method, radial_k, stretch_ratio, contamination, clean_seed)
     X, Y, Z, scale = rasterize(np.asarray(orig_V[:n_orig], float), sheetF, uv, target_cells=target_cells,
-                               seam=2 * np.pi * R, clean=clean, r=r, Rw=R, log=log)
+                               seam=2 * np.pi * R, clean=clean, r=r, Rw=R, voxel_um=voxel_um, log=log)
     if jump_factor and jump_factor > 0:
         X, Y, Z = clean_grid_tears(X, Y, Z, max_jump_factor=jump_factor, log=log)
         X, Y, Z = clean_grid_crossings(X, Y, Z, log=log)
@@ -553,7 +553,7 @@ class SpiralGrid:
 
 def build_spiral_grid(moulded_Vs, orig_Vs, Fs, n_origs, loops, *, cw=False, target_cells=None,
                       hole_factor=8.0, clean_method="robust", radial_k=4.0, stretch_ratio=8.0,
-                      contamination=0.02, clean_seed=0, log=print):
+                      contamination=0.02, clean_seed=0, voxel_um=8.64, log=print):
     """Build the shared whole-scroll spiral ``SpiralGrid`` -- the ONE place the spiral grid
     is defined (used by ``read_off_spiral`` AND the viz ``SpiralReadoff``).
 
@@ -581,7 +581,7 @@ def build_spiral_grid(moulded_Vs, orig_Vs, Fs, n_origs, loops, *, cw=False, targ
     # NO periodic pad, NO convex-hull fill) + the two-criteria spiral cleanup (clean)
     interps = [_make_tri_interp(thetas[w] * Rw[w], zs_w[w], np.asarray(orig_Vs[w][:n_origs[w]], float),
                                 seam=2 * np.pi * Rw[w], hole_factor=hole_factor, clean=clean,
-                                r=rs[w], Rw=Rw[w], log=log, tag=f":w{w}") for w in range(N)]
+                                r=rs[w], Rw=Rw[w], voxel_um=voxel_um, log=log, tag=f":w{w}") for w in range(N)]
     zlo = max(float(np.quantile(zz, 0.005)) for zz in zs_w)      # OVERLAP z (both brackets defined)
     zhi = min(float(np.quantile(zz, 0.995)) for zz in zs_w)
     if zhi <= zlo:
@@ -615,21 +615,22 @@ def build_spiral_grid(moulded_Vs, orig_Vs, Fs, n_origs, loops, *, cw=False, targ
                            vhi=vhi.reshape(H, nc, 3), bhi=bhi.reshape(H, nc, 3),
                            t=tt[cols][None, :, None], ok=ok))
         valid[:, cols] = ok
-    log(f"[spiral] grid {H}x{W}={H*W:,} valid {100*valid.mean():.0f}% arc={total_arc*8.64e-3:.1f}mm "
-        f"z={zrange*8.64e-3:.1f}mm cell={cell:.1f}vox loops/level={loops} cw={cw}")
+    mm = voxel_um * 1e-3                                          # L0 vox -> mm (scan-dependent; 8.64 = PHerc1447)
+    log(f"[spiral] grid {H}x{W}={H*W:,} valid {100*valid.mean():.0f}% arc={total_arc*mm:.1f}mm "
+        f"z={zrange*mm:.1f}mm cell={cell:.1f}vox loops/level={loops} cw={cw}")
     return SpiralGrid(frame, cell, loops, cw, Rw, Th, ang, zs, gg, tt.astype(np.float32),
                       blocks, valid, interps, total_arc, zrange)
 
 
 def read_off_spiral(moulded_Vs, orig_Vs, Fs, n_origs, loops, out_dir, name, *, coord_space,
                     cw=False, target_cells=None, jump_factor=8.0, clean_method="robust",
-                    radial_k=4.0, stretch_ratio=8.0, contamination=0.02, clean_seed=0,
+                    radial_k=4.0, stretch_ratio=8.0, contamination=0.02, clean_seed=0, voxel_um=8.64,
                     inpaint=True, inpaint_iters=64, log=print):
     """ONE whole-scroll spiral tifxyz across N concentric mould cylinders (radial order inner->
     outer), via the shared ``build_spiral_grid`` + a blend of the ``orig`` meshes onto it."""
     sg = build_spiral_grid(moulded_Vs, orig_Vs, Fs, n_origs, loops, cw=cw, target_cells=target_cells,
                            clean_method=clean_method, radial_k=radial_k, stretch_ratio=stretch_ratio,
-                           contamination=contamination, clean_seed=clean_seed, log=log)
+                           contamination=contamination, clean_seed=clean_seed, voxel_um=voxel_um, log=log)
     out = sg.gather([np.asarray(orig_Vs[w][:n_origs[w]], float) for w in range(len(moulded_Vs))])
     X, Y, Z = out[..., 0], out[..., 1], out[..., 2]
     if jump_factor and jump_factor > 0:
@@ -642,7 +643,7 @@ def read_off_spiral(moulded_Vs, orig_Vs, Fs, n_origs, loops, out_dir, name, *, c
 def read_off_from_plys(mould_plys, orig_plys, capvert_npys, out_dir, name=None, *, spiral=None, cw=False,
                        coord_space="PHerc1447/20250521151220@L0", target_cells=None, jump_factor=8.0,
                        clean_method="robust", radial_k=4.0, stretch_ratio=8.0,
-                       contamination=0.02, clean_seed=0, inpaint=True, inpaint_iters=64, log=print):
+                       contamination=0.02, clean_seed=0, voxel_um=8.64, inpaint=True, inpaint_iters=64, log=print):
     """Load the mould/ready PLYs (radial order) + cap masks and read off tifxyz: with ``spiral`` (float windings per
     level-set) -> ONE whole-scroll spiral segment ``name``; without it -> one plain cylinder segment per wrap (about
     the shared axis), named by each mould PLY's basename (or ``name``_m{i}). Shared by the CLI and the pipeline.
@@ -650,7 +651,7 @@ def read_off_from_plys(mould_plys, orig_plys, capvert_npys, out_dir, name=None, 
     second hole-filled ``<name>_inpaint`` segment beside the always-written cleaned one."""
     from .handle_removal import read_ply
     ck = dict(clean_method=clean_method, radial_k=radial_k, stretch_ratio=stretch_ratio,
-              contamination=contamination, clean_seed=clean_seed,
+              contamination=contamination, clean_seed=clean_seed, voxel_um=voxel_um,
               inpaint=inpaint, inpaint_iters=inpaint_iters)
     Ms, Fs, Os, Ns = [], [], [], []
     for mp, op, cp in zip(mould_plys, orig_plys, capvert_npys):

@@ -18,8 +18,9 @@ Two things it must get right:
 
 NOTE on the mask: a published ``valid`` usually means "a finite field sample is stored here", **not** "inside
 the papyrus body". We honour it (NaN where ``valid==0``) so bad/un-stored regions are excluded, but the scroll-
-body masking (bore / end-cap / appendage removal) that our own solver bakes in is a *separate* step — layer it
-on the produced field if the raw wraps come out noisy.
+body masking (bore / end-cap / appendage removal) that our own solver bakes in is a *separate* step — run the
+produced npz through :mod:`hercunet.unwrap.meshing.field_mask` (``hercunwrap mask``) with a material-density
+volume (sheet preds OR the raw CT scan) to confine it to the papyrus body before meshing.
 """
 
 from __future__ import annotations
@@ -43,12 +44,18 @@ def _read_field_json(zarr_path):
 
 
 def winding_zarr_to_npz(zarr_path, out_npz, *, phi_key="phi", valid_key="valid",
-                        sheet_step=None, level=None, z0_l0=0, log=print):
-    """Convert a winding-field zarr to the thermoform ``.npz`` (``theta_cart`` / ``level`` / ``z0_l0``).
+                        sheet_step=None, level=None, z0_l0=0, voxel_um=None, log=print):
+    """Convert a winding-field zarr to the thermoform ``.npz`` (``theta_cart`` / ``level`` / ``z0_l0``
+    [/ ``voxel_um``]).
 
     ``sheet_step`` and ``level`` are read from a sibling ``field.json`` when not given (sheet_step from
     ``calibration.sheet_step`` or ``geometry.sheet_step``; level from ``log2(geometry.spacing_xyz[0])``).
-    Returns ``out_npz``."""
+    ``voxel_um`` is the BASE voxel um -- the um of the frame voxel that ``level``/``spacing_xyz`` are measured in
+    (NOT the field node pitch): read from ``geometry.voxel_um`` when not given. When known, the field node PITCH
+    (``base x 2**level``) is stamped into the npz under ``voxel_um`` -- the SAME convention the solve + ``showcase``
+    use -- so thermoforming (which divides it back by ``2**level``) scales mm/um + the mould min-gap correctly on a
+    non-8.64 um scan (e.g. a LimeGS Paris4 field at a 9.6 um L2 frame, spacing 32 -> level 5, stored pitch 307.2 ->
+    pipeline L0 9.6 um/world-voxel). When unknown it is omitted and the pipeline falls back to 8.64. Returns ``out_npz``."""
     import zarr
     try:                                                          # 403/404-tolerant http(s)/s3 stores
         from ..data._zarr3_compat import ensure_registered
@@ -68,6 +75,9 @@ def winding_zarr_to_npz(zarr_path, out_npz, *, phi_key="phi", valid_key="valid",
         sp = geom.get("spacing_xyz")
         level = int(round(float(np.log2(float(sp[0]))))) if sp and float(sp[0]) > 0 else 0
 
+    base_um = voxel_um if voxel_um is not None else geom.get("voxel_um")   # um of the frame base voxel (unit `level` is in)
+    pitch_um = float(base_um) * float(1 << level) if base_um else None     # store the field node PITCH (solve convention)
+
     theta = phi / sheet_step if sheet_step != 1.0 else phi
     try:                                                          # honour the field's own validity mask if present
         if valid_key in g:
@@ -79,11 +89,16 @@ def winding_zarr_to_npz(zarr_path, out_npz, *, phi_key="phi", valid_key="valid",
     fin = np.isfinite(theta)
     if not fin.any():
         raise SystemExit(f"{zarr_path}: '{phi_key}' has no finite voxels after masking")
-    np.savez(out_npz, theta_cart=theta, level=np.int64(level), z0_l0=np.int64(z0_l0))
+    arrays = dict(theta_cart=theta, level=np.int64(level), z0_l0=np.int64(z0_l0))
+    if pitch_um:
+        arrays["voxel_um"] = np.float64(pitch_um)               # field node PITCH um (= base x 2**level); solve convention
+    np.savez(out_npz, **arrays)
     log(f"[import] {zarr_path} '{phi_key}'{phi.shape} sheet_step={sheet_step:.4f} -> theta "
         f"[{float(np.nanmin(theta)):.2f},{float(np.nanmax(theta)):.2f}] ({int(fin.sum()):,} finite, "
         f"{int(np.floor(np.nanmax(theta)) - np.ceil(np.nanmin(theta))) + 1} integer wraps) "
-        f"| level={level} (s={1 << level}) z0_l0={z0_l0} -> {out_npz}")
+        f"| level={level} (s={1 << level}) z0_l0={z0_l0} "
+        f"voxel_um(pitch)={f'{pitch_um:.3f} (base {float(base_um):.3f}/vox)' if pitch_um else 'unset->8.64'} "
+        f"-> {out_npz}")
     return out_npz
 
 
@@ -102,9 +117,13 @@ def main(argv=None):
     ap.add_argument("--level", type=int, default=None,
                     help="pyramid level so a grid voxel = 2**level L0 voxels (default: inferred from spacing)")
     ap.add_argument("--z0-l0", type=int, default=0, help="z origin in L0 voxels (default 0)")
+    ap.add_argument("--voxel-um", type=float, default=None, dest="voxel_um",
+                    help="BASE (per-world-voxel) um of the frame `level` is in (default: field.json "
+                         "geometry.voxel_um; omitted if absent, and thermoforming then assumes 8.64). The field node "
+                         "PITCH (base x 2**level) is stamped into the npz so mm/um + mould min-gap scale to this scan.")
     a = ap.parse_args(argv)
     winding_zarr_to_npz(a.zarr, a.out, phi_key=a.phi_key, valid_key=a.valid_key,
-                        sheet_step=a.sheet_step, level=a.level, z0_l0=a.z0_l0)
+                        sheet_step=a.sheet_step, level=a.level, z0_l0=a.z0_l0, voxel_um=a.voxel_um)
 
 
 if __name__ == "__main__":

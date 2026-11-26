@@ -124,9 +124,11 @@ class MultiInflator:
                  contact_start=1800, contact_ramp=600, cap_pressure=1.0, seed=0,
                  edge_compliance_power=0.0, mould=0.0, mould_scale=1.0, mould_wall=0.12,
                  mould_start=100, mould_ramp=100, mould_friction=0.0, plastic=0.0, axial_pressure_floor=1.0,
-                 radius_pct=0.90, min_gap_um=10.0, locked_axis_centre_world=None, log=_log):
+                 radius_pct=0.90, min_gap_um=10.0, voxel_um=8.64, locked_axis_centre_world=None, log=_log):
         self.dev = torch.device(device if torch.cuda.is_available() else "cpu")
         self.log = log
+        self.voxel_um = float(voxel_um)                           # L0 um per world voxel (8.64 = PHerc1447/0175A scans)
+        self.mm_per_vox = self.voxel_um * 1e-3                    # world voxels -> mm; drives every physical scaling below
         M = len(meshes)
         self.M = M
         # ---- stack all meshes into one system in ONE shared normalisation frame --------------------------
@@ -258,7 +260,7 @@ class MultiInflator:
         # quantile of the radial distance + a strictly-increasing min-gap safeguard. No area, no axial length L,
         # no capsule span -- robust to runaway verts by construction. -------------------------------------------
         self.radius_pct = float(radius_pct)
-        self.min_gap_n = (float(min_gap_um) * 1e-3) / (self.sim_scale * 8.64e-3)   # 10 um floor -> normalised units
+        self.min_gap_n = (float(min_gap_um) * 1e-3) / (self.sim_scale * self.mm_per_vox)   # um floor -> normalised units
         if locked_axis_centre_world is not None:              # inherit the axis+centre fixed during inflation
             c_w, a_w = locked_axis_centre_world
             ctr = torch.as_tensor(np.asarray(self.center), dtype=torch.float32, device=self.dev)
@@ -368,7 +370,7 @@ class MultiInflator:
         cntv = torch.zeros(self.Ntot, device=dev)
         cntv.index_add_(0, self.sup_v, torch.ones(len(self.sup_v), device=dev))
         self.sup_vcount = cntv.clamp_min(1.0)
-        mm = self.sim_scale * 8.64e-3
+        mm = self.sim_scale * self.mm_per_vox
         self.log(f"support: {len(self.sup_v)} leashes over {self.M} CONCENTRIC harness cylinders (P"
                  f"{int(round(self.radius_pct*100))} radial, R/mesh = "
                  f"{np.round(np.array([cc[2] for cc in self.mould_cyls]) * mm, 3)} mm)")
@@ -433,7 +435,7 @@ class MultiInflator:
         c0 = c.detach().cpu().numpy(); a0 = a.detach().cpu().numpy()
         self.mould_cyls_fit = [(c0, a0, float(R_by_mesh[m].item()), self.mould_smin, self.mould_smax)
                                for m in range(self.M)]
-        mm = self.sim_scale * 8.64e-3                                          # normalised -> world voxels -> mm
+        mm = self.sim_scale * self.mm_per_vox                                  # normalised -> world voxels -> mm
         Rmm = (R_by_mesh * mm).detach().cpu().numpy()
         self.log(f"{_C['tot']}[mould] concentric fit (P{int(round(self.radius_pct*100))} radial, axis LOCKED, "
                  f"capsule L={L*mm:.2f}mm): R={np.round(Rmm, 3)} mm  gaps={np.round(np.diff(Rmm), 3)} mm{_C['r']}")
@@ -995,10 +997,10 @@ def _finish_render(anim, snaps, blocks, keep_traj, traj_dir, fps, log):
 
 # ---------------------------------------------------------------- driver ----------------
 def run_multi(meshes, steps=5000, ramp=500, report_every=25, out=None, anim=None, capture_every=0,
-              keep_traj=None, fps=14, device="cuda", log=_log, **kw):
+              keep_traj=None, fps=14, device="cuda", voxel_um=8.64, log=_log, **kw):
     """Co-inflate ``meshes`` (list of (V,F,n_orig), radial order) with the settled single-wrap recipe + inter-mesh
     springs. Writes per-mesh inflated PLYs (``out`` with _m{idx}.ply) and, with ``anim``, a translucent mp4."""
-    sim = MultiInflator(meshes, device=device, log=log, **kw)
+    sim = MultiInflator(meshes, device=device, voxel_um=voxel_um, log=log, **kw)
     target_p = sim.pressure
     log(f"device={sim.dev} pressure={target_p} (ramp {ramp}) substeps={sim.substeps} dt={sim.dt} "
         f"damping={sim.damping} contact_start={sim.contact_start}")
@@ -1026,13 +1028,13 @@ def run_multi(meshes, steps=5000, ramp=500, report_every=25, out=None, anim=None
 
 # ---------------------------------------------------------------- co-mould driver -------
 def run_multi_mould(meshes, steps=1500, ramp=30, report_every=25, out=None, anim=None, capture_every=0,
-                    keep_traj=None, fps=14, device="cuda", log=_log, **kw):
+                    keep_traj=None, fps=14, device="cuda", voxel_um=8.64, log=_log, **kw):
     """Co-MOULD pre-inflated (de-folded) nested wraps onto CONCENTRIC cylinders (one shared axis + centre, per-mesh
     radii, equal spacing) so they form ONE coherent nested-cylinder stack. The inter-mesh springs are KEPT ON
     (soft tension lets each wrap reach its own radius; stiff compression stops it crossing a neighbour -- right,
     since the cylinders are only ~1 pitch apart). Uses the settled mould recipe (MOULD_DEFAULTS). Writes per-mesh
     moulded PLYs (<out>_m{idx}.ply + capverts) and, with ``anim``, a translucent multi-colour render."""
-    sim = MultiInflator(meshes, device=device, log=log, **kw)
+    sim = MultiInflator(meshes, device=device, voxel_um=voxel_um, log=log, **kw)
     target_p = sim.pressure
     log(f"device={sim.dev} CO-MOULD: pressure={target_p}(ramp {ramp}) mould_k={sim.mould_k} scale={sim.mould_scale} "
         f"wall={sim.mould_wall} start={sim.mould_start} ramp={sim.mould_ramp} friction={sim.mould_friction} "
@@ -1070,7 +1072,7 @@ def run_multi_mould(meshes, steps=1500, ramp=30, report_every=25, out=None, anim
 
 # ---------------------------------------------------------------- fused continuous driver
 def run_multi_inflate_mould(meshes, out=None, anim=None, capture_every=0, keep_traj=None, fps=14,
-                            device="cuda", log=_log, inflate_kw=None, mould_kw=None,
+                            device="cuda", voxel_um=8.64, log=_log, inflate_kw=None, mould_kw=None,
                             inflate_steps=5000, inflate_ramp=500, mould_steps=1500, mould_ramp=30,
                             report_every=25):
     """ONE continuous co-inflation -> co-mould in a SHARED WORLD frame: inflate the nested wraps, then (with the
@@ -1078,6 +1080,7 @@ def run_multi_inflate_mould(meshes, out=None, anim=None, capture_every=0, keep_t
     and rendered as ONE continuous video, so there is no upside-down flip between the two phases. Physics of each
     phase is exactly the standalone recipe; only the cylinder radii/axis computation is the new concentric fit."""
     inflate_kw = dict(inflate_kw or {}); mould_kw = dict(mould_kw or {})
+    inflate_kw["voxel_um"] = voxel_um; mould_kw["voxel_um"] = voxel_um   # both phases share the scan's L0 um pitch
     offs = np.cumsum([0] + [len(V) for (V, F, n) in meshes])
     traj_dir = _traj_dir(keep_traj, anim, capture_every, "multi_im_traj_")
     snaps = []                                                         # shared across BOTH phases -> one video
