@@ -2,11 +2,12 @@
 
 Console script ``hercunet.unwrap.cli:main``. Takes a winding-field solve ``.npz`` and turns its integer
 level-sets into inflation-ready meshes, balloon-inflates + moulds them, and reads the whole scroll off as a
-VC3D ``tifxyz`` spiral. Subcommands: ``mesh`` / ``mask`` / ``inflate`` / ``mould`` / ``thermoform``.
+VC3D ``tifxyz`` spiral. Subcommands: ``mesh`` / ``import-field`` / ``mask`` / ``inflate`` / ``mould`` /
+``thermoform``.
 
-``mask`` confines a field we did not solve (e.g. a third-party one) to the papyrus body using any material-
-density volume -- sheet preds OR the raw CT scan -- so it can feed the same pipeline our own (solve-time-masked)
-fields do.
+``import-field`` + ``mask`` bring in a field we did NOT solve (e.g. LimeGS's released Paris4 field): convert its
+zarr to our npz, then confine it to the papyrus body with any material-density volume (sheet preds OR the raw CT
+scan), so it feeds the same pipeline our own (solve-time-masked) fields do.
 
 The winding-field *solver* that produces the input ``.npz`` is a separate, private component and is not part
 of this CLI — ``hercunwrap`` consumes a field, it does not solve one. Any monotone-outward winding field
@@ -54,6 +55,15 @@ def _unwrap_mould(args):
         ov["mould_scale"] = args.mould_scale
     mould_step(args.inflated, args.out, capverts=args.capverts, anim=args.anim,
                capture_every=args.capture_every, device=args.device, overrides=ov)
+
+
+def _unwrap_import(args):
+    from .caps import apply_caps
+    apply_caps(args.threads)
+    from .meshing.field_import import winding_zarr_to_npz
+    winding_zarr_to_npz(args.zarr, args.out, phi_key=args.phi_key, valid_key=args.valid_key,
+                        sheet_step=args.sheet_step, level=args.level, z0_l0=args.z0_l0,
+                        voxel_um=args.voxel_um, l0_voxel_um=args.l0_voxel_um)
 
 
 def _unwrap_mask(args):
@@ -137,6 +147,33 @@ def _add_unwrap_mould(sub):
     p.set_defaults(func=_unwrap_mould)
 
 
+def _add_unwrap_import(sub):
+    p = sub.add_parser("import-field",
+                       help="third-party winding-field zarr (e.g. LimeGS) -> thermoform .npz",
+                       description="Convert a winding-field OME-Zarr (a group with a float `phi` array + optional "
+                                   "`valid` mask + sibling field.json) into the thermoform .npz (theta_cart/level/"
+                                   "z0_l0[/voxel_um]). For consuming a field we did NOT solve, e.g. LimeGS's released "
+                                   "Paris4 field. theta = phi / sheet_step (so --levels are integer wraps); level + "
+                                   "scale come from field.json. Use --l0-voxel-um to land it on the target scan's true "
+                                   "L0 grid.")
+    p.add_argument("zarr", metavar="ZARR", help="winding-field zarr (group with a phi array; local or s3://|http(s)://)")
+    p.add_argument("out", metavar="NPZ", help="output thermoform .npz")
+    p.add_argument("--phi-key", default="phi", dest="phi_key", help="array holding the winding field (default 'phi')")
+    p.add_argument("--valid-key", default="valid", dest="valid_key",
+                   help="optional uint8 validity mask array (NaN where 0; default 'valid')")
+    p.add_argument("--sheet-step", type=float, default=None, dest="sheet_step",
+                   help="phi units per wrap (default: field.json calibration; 1.0 if absent)")
+    p.add_argument("--level", type=int, default=None,
+                   help="pyramid level (grid voxel = 2**level L0 voxels); default: inferred from spacing_xyz")
+    p.add_argument("--z0-l0", type=int, default=0, dest="z0_l0", help="z origin in L0 voxels (default 0)")
+    p.add_argument("--voxel-um", type=float, default=None, dest="voxel_um",
+                   help="BASE (per-world-voxel) um of the frame `level` is in (default: field.json geometry.voxel_um)")
+    p.add_argument("--l0-voxel-um", type=float, default=None, dest="l0_voxel_um",
+                   help="target scan's TRUE L0 um: re-express the field on that L0 grid (e.g. LimeGS Paris4 -> 2.4)")
+    _add_threads(p)
+    p.set_defaults(func=_unwrap_import)
+
+
 def _add_unwrap_mask(sub):
     p = sub.add_parser("mask",
                        help="mask a field .npz to scroll material with ANY volume (sheet preds OR raw CT)",
@@ -211,6 +248,7 @@ def main(argv=None) -> None:
                     "Consumes a winding field (.npz); the field solver itself is not part of this release.")
     cmds = p.add_subparsers(dest="command", metavar="<command>", required=True)
     _add_unwrap_mesh(cmds)
+    _add_unwrap_import(cmds)
     _add_unwrap_mask(cmds)
     _add_unwrap_inflate(cmds)
     _add_unwrap_mould(cmds)

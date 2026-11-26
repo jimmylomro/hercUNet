@@ -44,7 +44,7 @@ def _read_field_json(zarr_path):
 
 
 def winding_zarr_to_npz(zarr_path, out_npz, *, phi_key="phi", valid_key="valid",
-                        sheet_step=None, level=None, z0_l0=0, voxel_um=None, log=print):
+                        sheet_step=None, level=None, z0_l0=0, voxel_um=None, l0_voxel_um=None, log=print):
     """Convert a winding-field zarr to the thermoform ``.npz`` (``theta_cart`` / ``level`` / ``z0_l0``
     [/ ``voxel_um``]).
 
@@ -54,8 +54,14 @@ def winding_zarr_to_npz(zarr_path, out_npz, *, phi_key="phi", valid_key="valid",
     (NOT the field node pitch): read from ``geometry.voxel_um`` when not given. When known, the field node PITCH
     (``base x 2**level``) is stamped into the npz under ``voxel_um`` -- the SAME convention the solve + ``showcase``
     use -- so thermoforming (which divides it back by ``2**level``) scales mm/um + the mould min-gap correctly on a
-    non-8.64 um scan (e.g. a LimeGS Paris4 field at a 9.6 um L2 frame, spacing 32 -> level 5, stored pitch 307.2 ->
-    pipeline L0 9.6 um/world-voxel). When unknown it is omitted and the pipeline falls back to 8.64. Returns ``out_npz``."""
+    non-8.64 um scan. When unknown it is omitted and the pipeline falls back to 8.64.
+
+    ``l0_voxel_um`` RE-EXPRESSES the field on the target scan's TRUE L0 grid (same physical node pitch, different
+    base): ``level`` is recomputed as ``log2(pitch / l0_voxel_um)`` and the base becomes ``l0_voxel_um``. This is
+    the fix for a field published relative to a coarse frame rather than L0 -- e.g. a LimeGS Paris4 field declares
+    a 9.6 um L2 frame (spacing 32 -> level 5, pitch 307.2 um), but the open-data Paris4 scan is 2.4 um at L0; pass
+    ``l0_voxel_um=2.4`` and it becomes level 7, base 2.4 (pitch still 307.2) so the mesh lands on the real Paris4
+    L0 grid, the CT mask registers 1:1, and physical readouts use the true 2.4 um. Returns ``out_npz``."""
     import zarr
     try:                                                          # 403/404-tolerant http(s)/s3 stores
         from ..data._zarr3_compat import ensure_registered
@@ -76,7 +82,11 @@ def winding_zarr_to_npz(zarr_path, out_npz, *, phi_key="phi", valid_key="valid",
         level = int(round(float(np.log2(float(sp[0]))))) if sp and float(sp[0]) > 0 else 0
 
     base_um = voxel_um if voxel_um is not None else geom.get("voxel_um")   # um of the frame base voxel (unit `level` is in)
-    pitch_um = float(base_um) * float(1 << level) if base_um else None     # store the field node PITCH (solve convention)
+    pitch_um = float(base_um) * float(1 << level) if base_um else None     # the physical field node PITCH
+    if l0_voxel_um and pitch_um:                                  # re-express on the scan's TRUE L0 grid (same pitch)
+        level = int(round(float(np.log2(pitch_um / float(l0_voxel_um)))))
+        base_um = float(l0_voxel_um)
+        pitch_um = base_um * float(1 << level)                    # == original pitch (exact when pitch/l0 is a power of 2)
 
     theta = phi / sheet_step if sheet_step != 1.0 else phi
     try:                                                          # honour the field's own validity mask if present
@@ -121,9 +131,14 @@ def main(argv=None):
                     help="BASE (per-world-voxel) um of the frame `level` is in (default: field.json "
                          "geometry.voxel_um; omitted if absent, and thermoforming then assumes 8.64). The field node "
                          "PITCH (base x 2**level) is stamped into the npz so mm/um + mould min-gap scale to this scan.")
+    ap.add_argument("--l0-voxel-um", type=float, default=None, dest="l0_voxel_um",
+                    help="the TARGET scan's true L0 um: re-express the field on that L0 grid (recompute level = "
+                         "log2(pitch/l0_um), base = l0_um; pitch unchanged). Use for a field published on a coarse "
+                         "frame, e.g. LimeGS Paris4 at a 9.6um L2 frame -> pass 2.4 to land it on the Paris4 L0 grid.")
     a = ap.parse_args(argv)
     winding_zarr_to_npz(a.zarr, a.out, phi_key=a.phi_key, valid_key=a.valid_key,
-                        sheet_step=a.sheet_step, level=a.level, z0_l0=a.z0_l0, voxel_um=a.voxel_um)
+                        sheet_step=a.sheet_step, level=a.level, z0_l0=a.z0_l0, voxel_um=a.voxel_um,
+                        l0_voxel_um=a.l0_voxel_um)
 
 
 if __name__ == "__main__":

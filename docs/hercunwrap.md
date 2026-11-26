@@ -12,7 +12,8 @@ This page is how to **run** it.
 > (`theta_cart` = a float Cartesian winding volume, NaN outside the scroll, already masked to the scroll body;
 > plus `level` and `z0_l0`). **The solver that produces that field is a separate, private component and is not
 > included here** (see the write-up, Part I — [REDACTED]). Any monotone-outward, ≈1-per-wrap, body-masked field
-> works, including a third-party one run through the same support masking.
+> works, **including a third-party one** — bring it in with `import-field` + `mask` (see
+> [Consuming a third-party winding field](#consuming-a-third-party-winding-field-eg-limegs) below).
 
 > **Install** with `pip install -e ".[hercunwrap]"` (or `pipenv install ".[hercunwrap]"`); **needs a CUDA GPU**
 > for the inflation/mould. `hercunwrap` is its own console script (`hercunet.unwrap.cli:main`); run it as
@@ -32,6 +33,67 @@ winding field .npz
                                                         ▼
                                     vc_object_ingest --surface  →  VC3D segment
 ```
+
+---
+
+## Consuming a third-party winding field (e.g. LimeGS)
+
+Our own solver masks the field to the scroll body **at solve time**. A field we did *not* solve is typically
+dense over its whole box, and may be published relative to a **coarse frame** rather than L0 — so two steps bring
+it in: **`import-field`** (zarr → npz, registered to the target scan's L0), then **`mask`** (confine it to the
+papyrus body with any material-density volume). After that it feeds `thermoform` exactly like one of ours.
+
+This path was built for **LimeGS's** released winding fields — his CLI
+([github.com/LimeGS/winding-field-cli](https://github.com/LimeGS/winding-field-cli)) and the coarse Paris 4 field
+([HF `LimeGS/winding-field-PHerc.Paris.4-307.2um`](https://huggingface.co/datasets/LimeGS/winding-field-PHerc.Paris.4-307.2um)).
+See his repo for how that field is produced; `hercunwrap` only *consumes* it.
+
+### `hercunwrap import-field` — winding-field zarr → thermoform `.npz`
+
+```bash
+pipenv run hercunwrap import-field  field.zarr  limegs.npz  --l0-voxel-um 2.4
+# → limegs.npz (theta_cart + level + z0_l0 + voxel_um).  theta = phi / sheet_step, so --levels are integer wraps.
+```
+
+The field is a group with a float `phi` array (+ an optional `valid` mask + a sibling `field.json`). `sheet_step`,
+`level` and the voxel scale are read from `field.json`; `theta = phi / sheet_step`, so a wrap is an integer level.
+
+- **`--l0-voxel-um F`** — re-express the field on the **target scan's true L0 grid** (recompute `level =
+  log2(pitch / F)`, base `F`; the physical node pitch is unchanged). LimeGS's Paris 4 field declares a `9.6 µm`
+  **L2** frame (spacing 32 → level 5, pitch 307.2 µm), but the open-data Paris 4 scan is **2.4 µm at L0** — pass
+  `--l0-voxel-um 2.4` and it becomes level 7 / base 2.4 (pitch still 307.2 µm), so the mesh lands on the real
+  Paris 4 L0 grid (`≈ 75904×32768`), the CT mask registers **1:1**, and physical readouts use the true 2.4 µm.
+  Without it, the output sits on his coarse L2 frame instead.
+- `--voxel-um` / `--level` / `--sheet-step` / `--z0-l0` — explicit overrides for a field with no `field.json`.
+
+### `hercunwrap mask` — confine the field to the papyrus body
+
+A third-party field carries no scroll-body mask, so marching-cubes would wrap the whole box. `mask` applies the
+same three gates our solver bakes in — a **99% in-plane material enclosure**, an **axial body dip-crop**, and a
+**morphological opening** — driven by **any material-density volume you hand it**: our sheet predictions **or the
+raw CT scan** (bright papyrus vs dark air tracks the sheet mass almost exactly, so the CT works directly).
+
+```bash
+pipenv run hercunwrap mask  limegs.npz  <paris4-CT.zarr>  --out limegs_masked.npz
+#   --material-voxel-um  the volume's L0 um for z registration (default: its own metadata)
+#   --mass-frac 0.99  --bridge-um 400  --dip-mm 1.5  --erode-mm 1.1   (the gate parameters)
+```
+
+With the field imported at the scan's L0 (both `2.4 µm` for Paris 4), the CT registers automatically — XY is
+resized to the field grid and z is scaled by the physical voxel ratio.
+
+### End to end (LimeGS Paris 4)
+
+```bash
+pipenv run hercunwrap import-field  field.zarr  limegs.npz  --l0-voxel-um 2.4
+pipenv run hercunwrap mask          limegs.npz  <paris4-CT.zarr>  --out limegs_masked.npz
+pipenv run hercunwrap thermoform    limegs_masked.npz \
+  --levels <band within theta>  --spiral 2.0  --work ./work --out ./seg \
+  --coord-space "PHercParis4/20260411134726@L0"
+```
+
+The output `tifxyz` is then in Paris 4 **L0 (2.4 µm)** voxels — ready for `vc_object_ingest --surface` onto the
+open-data Paris 4 scan (§C).
 
 ---
 
@@ -112,7 +174,8 @@ python -m hercunet.unwrap.meshing.flatten  moulded.ply ready.ply ready_capverts.
 ## B. The showcase video (optional)
 
 `hercunet.unwrap.viz` renders the method-showcase video: a winding-field turntable reveal and/or the
-inflate→mould→spiral thermoforming sequence (needs the `[hercunwrap]` extra, plus `trimesh` + `imageio-ffmpeg`).
+inflate→mould→spiral thermoforming sequence (needs the `[hercunwrap]` extra; video is encoded in-process via
+PyAV / `av`, no ffmpeg binary).
 
 ```bash
 # field reveal only:

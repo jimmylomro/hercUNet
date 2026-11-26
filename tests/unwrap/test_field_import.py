@@ -53,6 +53,25 @@ def test_voxel_um_stamped_as_pitch_and_read_back_as_L0(tmp_path):
     assert np.isclose(voxel_um_from_npz(out), 9.6)                           # READ BACK = pitch / 2**level = L0/world-voxel
 
 
+def test_l0_voxel_um_reexpresses_on_true_l0_grid(tmp_path):
+    """--l0-voxel-um re-expresses a frame-relative field on the scan's TRUE L0 grid: same physical pitch, level
+    recomputed. LimeGS Paris4 case: 9.6um L2 frame (spacing 32 -> level 5, pitch 307.2) + l0=2.4 -> level 7, base
+    2.4, pitch still 307.2 -> pipeline L0 = 2.4 (true Paris4 L0, mesh lands on the L0 grid)."""
+    zarr = pytest.importorskip("zarr")
+    from hercunet.unwrap.meshing.field_import import winding_zarr_to_npz
+    from hercunet.unwrap.meshing.thermoform import voxel_um_from_npz
+    zp = tmp_path / "field.zarr"
+    g = zarr.open_group(str(zp), mode="w", zarr_format=2)
+    g.create_array("phi", data=np.ones((4, 8, 8), np.float32), chunks=(4, 8, 8))
+    json.dump({"geometry": {"spacing_xyz": [32.0, 32.0, 32.0], "voxel_um": 9.6}}, open(tmp_path / "field.json", "w"))
+    out = str(tmp_path / "f.npz")
+    winding_zarr_to_npz(str(zp), out, l0_voxel_um=2.4, log=lambda *_: None)
+    d = np.load(out)
+    assert int(d["level"]) == 7                                              # log2(307.2 / 2.4) = log2(128)
+    assert np.isclose(float(d["voxel_um"]), 307.2)                           # pitch unchanged
+    assert np.isclose(voxel_um_from_npz(out), 2.4)                           # pipeline sees true Paris4 L0
+
+
 def test_voxel_um_reader_matches_solve_convention_and_1447_default(tmp_path):
     """The reader must turn a solve-style npz (voxel_um = field PITCH) into um-per-world-voxel, and must return
     exactly 8.64 for a 1447-style field -- so an 8.64 um scan is byte-identical to the old hardcode."""
