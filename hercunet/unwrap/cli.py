@@ -77,6 +77,14 @@ def _unwrap_mask(args):
     print(f"wrote {out}")
 
 
+def _unwrap_vc3d_zarr(args):
+    from .caps import apply_caps
+    apply_caps(args.threads)
+    from .viz.vc3d_zarr import winding_npz_to_vc3d_zarr
+    winding_npz_to_vc3d_zarr(args.npz, args.out, ref_scan=args.ref_scan, fill_to=args.fill_to,
+                             lo=args.lo, hi=args.hi, name=args.name, device=args.device)
+
+
 def _unwrap_thermoform(args):
     from .caps import apply_caps
     apply_caps(args.threads)
@@ -202,6 +210,28 @@ def _add_unwrap_mask(sub):
     p.set_defaults(func=_unwrap_mask)
 
 
+def _add_unwrap_vc3d_zarr(sub):
+    p = sub.add_parser("vc3d-zarr",
+                       help="winding npz -> VC3D-viewable OME-Zarr volume overlay (mirror a scan's pyramid)",
+                       description="Encode a winding-field npz (theta_cart/level[/voxel_um]) into a VC3D overlay "
+                                   "OME-Zarr: mirror the target scan's pyramid so it registers (sameGrid), write "
+                                   "theta at the field's level, resample the other levels, uint8-encode (0=outside), "
+                                   "mask-aware. For eyeballing a field -- e.g. a masked third-party one -- as a volume.")
+    p.add_argument("npz", metavar="NPZ", help="winding-field npz (theta_cart + level [+ voxel_um])")
+    p.add_argument("out", metavar="ZARR", help="output .zarr dir")
+    p.add_argument("--ref-scan", default=None, dest="ref_scan", metavar="VOL",
+                   help="target scan volume (OME-Zarr URL/path) whose pyramid + L0 um to mirror (needed for VC3D "
+                        "sameGrid; e.g. the open-data Paris4 CT)")
+    p.add_argument("--fill-to", type=int, default=3, dest="fill_to",
+                   help="finest level to populate (default 3); attach in VC3D at this max display resolution")
+    p.add_argument("--lo", type=float, default=None, help="encoding window low (default: field min)")
+    p.add_argument("--hi", type=float, default=None, help="encoding window high (default: field max)")
+    p.add_argument("--name", default="winding", help="volume name / uuid stem")
+    p.add_argument("--device", default="cuda", help="cuda | cpu")
+    _add_threads(p)
+    p.set_defaults(func=_unwrap_vc3d_zarr)
+
+
 def _add_unwrap_thermoform(sub):
     p = sub.add_parser("thermoform",
                        help="field .npz -> VC3D tifxyz: FULL multi-wrap pipeline (extract N levels -> co-inflate "
@@ -250,6 +280,7 @@ def main(argv=None) -> None:
     _add_unwrap_mesh(cmds)
     _add_unwrap_import(cmds)
     _add_unwrap_mask(cmds)
+    _add_unwrap_vc3d_zarr(cmds)
     _add_unwrap_inflate(cmds)
     _add_unwrap_mould(cmds)
     _add_unwrap_thermoform(cmds)
