@@ -146,7 +146,7 @@ def multi_mould(mould_in, out, *, anim=None, capture_every=0, keep_traj=None, de
 
 
 def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_traj=None, device="cuda",
-                        voxel_um=8.64, inflate_overrides=None, log=_log):
+                        voxel_um=8.64, inter_max_um=1000.0, inflate_overrides=None, log=_log):
     """ONE continuous co-inflation -> co-mould of the preprocessed nested wraps (new concentric P90 cylinders, axis
     LOCKED across both phases), captured in a shared world frame and rendered as a SINGLE continuous video. Each
     phase keeps its exact settled standalone recipe (INFLATE_DEFAULTS / MOULD_DEFAULTS); only the cylinder radii +
@@ -157,7 +157,8 @@ def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_tra
     inflate_kw.update(inflate_overrides or {})
     mould_kw = {k: MOULD_DEFAULTS[k] for k in _MOULD_KW if k in MOULD_DEFAULTS}   # inter-spring kwargs fall to defaults
     return run_multi_inflate_mould(meshes, out=out, anim=anim, capture_every=capture_every, keep_traj=keep_traj,
-                                   device=device, voxel_um=voxel_um, log=log, inflate_kw=inflate_kw, mould_kw=mould_kw,
+                                   device=device, voxel_um=voxel_um, inter_max_um=inter_max_um, log=log,
+                                   inflate_kw=inflate_kw, mould_kw=mould_kw,
                                    inflate_steps=INFLATE_DEFAULTS["steps"], inflate_ramp=INFLATE_DEFAULTS["ramp"],
                                    mould_steps=MOULD_DEFAULTS["steps"], mould_ramp=MOULD_DEFAULTS["ramp"])
 
@@ -165,7 +166,7 @@ def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_tra
 def multi_pipeline(npz, levels, work, out, *, spiral=None, cw=False, workers=None, target_faces=300000,
                    carve_eps=30.0, skip_mesh=False, anim=False, capture_every=25,
                    coord_space="PHerc1447/20250521151220@L0", jump_factor=8.0, device="cuda",
-                   name=None, inflate_overrides=None, inpaint=True, voxel_um=None, log=_log):
+                   name=None, inflate_overrides=None, inpaint=True, voxel_um=None, inter_max_um=1000.0, log=_log):
     """FULL multi-balloon thermoforming pipeline: field .npz -> extract+preprocess N winding levels -> co-inflate
     then co-mould all wraps together (ONE continuous run + video) -> read-off to VC3D tifxyz. With ``spiral`` (float
     windings per level-set) it interpolates ONE whole-scroll spiral across the wraps; without it, one cylinder
@@ -181,7 +182,7 @@ def multi_pipeline(npz, levels, work, out, *, spiral=None, cw=False, workers=Non
         ready = multi_mesh(npz, levels, work, target_faces=target_faces, carve_eps=carve_eps, workers=workers, log=log)
     mould_base = os.path.join(work, "thermoform")                       # moulded PLYs + video live in --work
     multi_inflate_mould(ready, mould_base + ".ply", anim=(mould_base + ".mp4") if anim else None,
-                        capture_every=capture_every, device=device, voxel_um=voxel_um,
+                        capture_every=capture_every, device=device, voxel_um=voxel_um, inter_max_um=inter_max_um,
                         inflate_overrides=inflate_overrides, log=log)
     moulded = [f"{mould_base}_m{i}.ply" for i in range(len(levels))]    # written by run_multi_inflate_mould
     orig = [r for r, _ in ready]; capv = [c for _, c in ready]

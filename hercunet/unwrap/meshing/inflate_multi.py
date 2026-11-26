@@ -72,7 +72,7 @@ def _progress_line(label, s, total, rate, d, ncontact):
 
 
 # ---------------------------------------------------------------- inter-mesh springs ----
-def build_inter_edges(Xn, mesh_v, sheet_v, inter_frac=0.10, seed=0, log=_log):
+def build_inter_edges(Xn, mesh_v, sheet_v, inter_frac=0.10, seed=0, inter_max_n=None, inter_max_um=None, log=_log):
     """Inter-mesh coupling springs. Meshes are passed in RADIAL ORDER (inner->outer). Each mesh that has BOTH a
     left and a right neighbour (a *sandwiched* mesh) samples ``inter_frac`` of its OWN sheet molecules UNIFORMLY
     AT RANDOM and, from each sampled point, adds one spring to the nearest sheet molecule on the left neighbour
@@ -84,6 +84,14 @@ def build_inter_edges(Xn, mesh_v, sheet_v, inter_frac=0.10, seed=0, log=_log):
     different points and are kept as-is (no de-dup) -- the interface simply ends up ~twice as densely connected as
     a boundary one, which is why ``inter_frac`` is chosen smaller as the stack grows (~5% rather than ~10%). For
     three meshes no interface is shared, so this does not yet arise.
+
+    ``inter_max_n`` (normalised distance; the physical ``inter_max_um`` converted by the caller) DROPS any spring
+    whose nearest-neighbour distance exceeds it. This is the fix for **incomplete / patchy fields**: where a wrap's
+    neighbour is locally ABSENT (e.g. the field only reaches that winding over part of the scroll), the nearest
+    neighbour molecule is off in a DISTANT slab, so an unconditional nearest-pair would tether the sampled point to
+    that far molecule and drag the wrap across the gap. A real neighbour is ~one inter-winding spacing away, so a
+    physical cap (1 mm default) keeps the genuine links and cuts the cross-region ones; complete windings (uniformly
+    small neighbour distances) lose nothing. ``None`` restores the old unconditional pairing.
 
     Returns a (K,2) int64 array of GLOBAL vertex-index pairs."""
     M = int(mesh_v.max()) + 1
@@ -101,9 +109,16 @@ def build_inter_edges(Xn, mesh_v, sheet_v, inter_frac=0.10, seed=0, log=_log):
         k = min(len(pool), max(1, int(round(inter_frac * len(pool)))))
         sample = pool[rng.choice(len(pool), size=k, replace=False)]
         for n in nbrs:
-            _, j = trees[n].query(Xn[sample])                        # nearest molecule on neighbour n
-            pairs.append(np.stack([sample, sheet_g[n][j]], axis=1))
-            log(f"[inter] mesh {m}->{n}: {k} springs (from {len(pool):,} sheet nodes of mesh {m})")
+            d, j = trees[n].query(Xn[sample])                        # nearest molecule on neighbour n (+ its distance)
+            if inter_max_n is not None:                             # cut cross-region springs: neighbour absent HERE
+                keep = d <= float(inter_max_n)
+                src, dst, drop = sample[keep], sheet_g[n][j[keep]], int((~keep).sum())
+            else:
+                src, dst, drop = sample, sheet_g[n][j], 0
+            if len(src):
+                pairs.append(np.stack([src, dst], axis=1))
+            log(f"[inter] mesh {m}->{n}: {len(src)} springs (from {len(pool):,} sheet nodes of mesh {m}"
+                + (f"; dropped {drop} with no neighbour within {inter_max_um:g}um" if drop else "") + ")")
     if not pairs:
         return np.empty((0, 2), np.int64)
     return np.concatenate(pairs, 0).astype(np.int64)                 # no de-dup: each sandwiched mesh samples its own
@@ -118,7 +133,8 @@ class MultiInflator:
 
     def __init__(self, meshes, device="cuda",
                  pressure=0.5, edge_compliance=1e-3, cap_compliance=5e-3, inter_compliance=None,
-                 inter_tension_compliance=3e-2, inter_frac=0.10, damping=0.985, dt=0.02, substeps=4, iters=24, sor=1.0,
+                 inter_tension_compliance=3e-2, inter_frac=0.10, inter_max_um=1000.0,
+                 damping=0.985, dt=0.02, substeps=4, iters=24, sor=1.0,
                  axial_stretch=0.3, support_cylinder=1.0, support_frac=0.02, support_slack=1.0,
                  contact=1.0, contact_dist=1.0, contact_refresh=40, contact_dot=-0.5,
                  contact_start=1800, contact_ramp=600, cap_pressure=1.0, seed=0,
@@ -160,7 +176,9 @@ class MultiInflator:
         # ---- edges: within-mesh (per block) + inter-mesh springs ----------------------------------------
         E_intra = np.vstack([build_edges(Fs[m]) + offs[m] for m in range(M)])
         cap_edge_intra = ~sheet_v[E_intra].all(1)
-        E_inter = build_inter_edges(Vn, mesh_v, sheet_v, inter_frac=inter_frac, seed=seed, log=log)
+        inter_max_n = (float(inter_max_um) * 1e-3) / (self.sim_scale * self.mm_per_vox) if inter_max_um else None
+        E_inter = build_inter_edges(Vn, mesh_v, sheet_v, inter_frac=inter_frac, seed=seed,
+                                    inter_max_n=inter_max_n, inter_max_um=inter_max_um, log=log)
         self.n_intra, self.n_inter = len(E_intra), len(E_inter)
         E = np.vstack([E_intra, E_inter]) if len(E_inter) else E_intra
         self.E = torch.as_tensor(E, dtype=torch.long, device=self.dev)
@@ -694,6 +712,39 @@ def _fit_scale(ctr, half, d, up, aspect):
     return max(h / 2.0, (w / 2.0) / max(aspect, 1e-6)) * 1.10, up
 
 
+def _avail_ram_bytes():
+    """Best-effort available system RAM (bytes): /proc/meminfo MemAvailable, else sysconf, else 8 GB."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except Exception:
+        pass
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_AVPHYS_PAGES")
+    except Exception:
+        return 8 * 1024 ** 3
+
+
+def _plan_render_workers(requested, total_faces, nviews, nframes, log=_log):
+    """Cap the parallel-render worker count so RAM stays bounded REGARDLESS of #level-sets. Each spawn worker
+    re-imports the stack (~2 GB) and holds the whole VTK scene (all wraps x nviews), so a naive ``workers`` fans
+    out meshes*faces*workers and OOMed the box for a tall stack. Fit the workers under ~40% of CURRENT free RAM;
+    a big scene drops to a single worker (serial), a small one keeps the requested fan-out."""
+    base = 2.0e9                                              # spawn re-import of torch/pyvista/numpy/scipy per worker
+    per_worker = base + float(total_faces) * max(1, int(nviews)) * 500.0   # + conservative VTK bytes / face / view
+    budget = 0.40 * _avail_ram_bytes()
+    w = max(1, min(int(requested), os.cpu_count() or 1, int(nframes), int(budget // per_worker)))
+    log(f"render workers: {w} (requested {requested}; ~{per_worker/1e9:.1f}GB/worker for {int(total_faces):,} faces "
+        f"x{nviews} views; budget {budget/1e9:.1f}GB of {_avail_ram_bytes()/1e9:.1f}GB free)")
+    return w
+
+
+def _total_faces(blocks):
+    return int(sum(len(sF) + (len(cF) if cF is not None else 0) for (sF, cF, _c) in blocks))
+
+
 def _render_chunk_multi(job):
     import pyvista as pv
     pv.OFF_SCREEN = True
@@ -756,9 +807,9 @@ def render_animation_multi(snaps, blocks, path, title="co-inflation", fps=14, wi
         window = (nviews * 520, 1500)                         # tall panels suit the side-on (axis-vertical) views
     log(f"render framing: robust centre={np.round(ctr,2)} half-extent={np.round(half,2)} axis={np.round(axis,2)}")
     import tempfile, shutil, multiprocessing as mp
-    frames_dir = tempfile.mkdtemp(prefix="multinflate_frames_")
+    frames_dir = tempfile.mkdtemp(prefix="multinflate_frames_", dir=(os.path.dirname(path) or None))   # DISK, not tmpfs
     items = [(k, snaps[k][0], snaps[k][1], snaps[k][2]) for k in range(len(snaps))]
-    W = max(1, min(int(workers), os.cpu_count() or 1, len(items)))
+    W = _plan_render_workers(workers, _total_faces(blocks), nviews, len(items), log=log)
     chunks = [items[i::W] for i in range(W)]
     jobs = [(c, blocks, ctr, half, axis, nviews, window, title, frames_dir, opacity) for c in chunks if c]
     log(f"rendering {len(items)} frames ({len(blocks)} meshes, {nviews} side views, {len(jobs)} workers) -> {frames_dir}")
@@ -846,9 +897,9 @@ def _grid_render(posf, mesh_blocks, offs, labs, out, *, nviews=3, opacity=0.5, f
         window = (nviews * 460, M * 760)
     log(f"grid render: {M} rows x {nviews} side views, framing half={np.round(half,2)} axis={np.round(axis,2)}")
     import tempfile, shutil, multiprocessing as mp
-    frames_dir = tempfile.mkdtemp(prefix="multinflate_grid_")
+    frames_dir = tempfile.mkdtemp(prefix="multinflate_grid_", dir=(os.path.dirname(out) or None))   # DISK, not tmpfs
     items = [(k, posf[k]) for k in range(len(posf))]
-    W = max(1, min(int(workers), os.cpu_count() or 1, len(items)))
+    W = _plan_render_workers(workers, _total_faces(mesh_blocks), nviews, len(items), log=log)
     chunks = [items[i::W] for i in range(W)]
     title = os.path.splitext(os.path.basename(out))[0]
     jobs = [(c, mesh_blocks, offs, ctr, half, axis, nviews, labs, window, title, frames_dir, opacity, capture_every)
@@ -963,7 +1014,8 @@ def _traj_dir(keep_traj, anim, capture_every, prefix):
     import tempfile as _tf
     if keep_traj and capture_every:
         os.makedirs(keep_traj, exist_ok=True); return keep_traj
-    return _tf.mkdtemp(prefix=prefix) if (anim and capture_every) else None
+    # put the (large) pos_*.npy trajectory on DISK next to the output video, NOT in /tmp (often tmpfs -> RAM -> OOM)
+    return _tf.mkdtemp(prefix=prefix, dir=(os.path.dirname(anim) or None)) if (anim and capture_every) else None
 
 
 def _write_per_mesh(base, Vout, meshes, offs, suffix, kind, log):
@@ -1072,8 +1124,8 @@ def run_multi_mould(meshes, steps=1500, ramp=30, report_every=25, out=None, anim
 
 # ---------------------------------------------------------------- fused continuous driver
 def run_multi_inflate_mould(meshes, out=None, anim=None, capture_every=0, keep_traj=None, fps=14,
-                            device="cuda", voxel_um=8.64, log=_log, inflate_kw=None, mould_kw=None,
-                            inflate_steps=5000, inflate_ramp=500, mould_steps=1500, mould_ramp=30,
+                            device="cuda", voxel_um=8.64, inter_max_um=1000.0, log=_log, inflate_kw=None,
+                            mould_kw=None, inflate_steps=5000, inflate_ramp=500, mould_steps=1500, mould_ramp=30,
                             report_every=25):
     """ONE continuous co-inflation -> co-mould in a SHARED WORLD frame: inflate the nested wraps, then (with the
     axis+centre LOCKED from the inflation fit) co-mould them -- captured into a SINGLE trajectory in world coords
@@ -1081,6 +1133,7 @@ def run_multi_inflate_mould(meshes, out=None, anim=None, capture_every=0, keep_t
     phase is exactly the standalone recipe; only the cylinder radii/axis computation is the new concentric fit."""
     inflate_kw = dict(inflate_kw or {}); mould_kw = dict(mould_kw or {})
     inflate_kw["voxel_um"] = voxel_um; mould_kw["voxel_um"] = voxel_um   # both phases share the scan's L0 um pitch
+    inflate_kw["inter_max_um"] = inter_max_um; mould_kw["inter_max_um"] = inter_max_um   # cut cross-region inter-springs
     offs = np.cumsum([0] + [len(V) for (V, F, n) in meshes])
     traj_dir = _traj_dir(keep_traj, anim, capture_every, "multi_im_traj_")
     snaps = []                                                         # shared across BOTH phases -> one video

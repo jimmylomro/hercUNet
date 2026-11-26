@@ -93,7 +93,8 @@ def _unwrap_thermoform(args):
     multi_pipeline(args.npz, _parse_levels(args.levels), args.work, args.out, spiral=args.spiral, cw=args.cw,
                    workers=args.workers, target_faces=args.target_faces, carve_eps=args.carve_eps,
                    skip_mesh=args.skip_mesh, anim=args.anim, coord_space=args.coord_space,
-                   jump_factor=args.jump_factor, device=args.device, name=args.name, voxel_um=args.voxel_um)
+                   jump_factor=args.jump_factor, device=args.device, name=args.name, voxel_um=args.voxel_um,
+                   inter_max_um=args.inter_max_um)
 
 
 # ------------------------------------------------------------------------------------ registrars --
@@ -265,6 +266,10 @@ def _add_unwrap_thermoform(sub):
                    help="L0 um per voxel of the source scan (default: the field npz's voxel_um key, else 8.64 = "
                         "PHerc1447/0175A). Sets every mm/um readout + the mould min-gap floor; only matters for a "
                         "field from a non-8.64 um scan.")
+    p.add_argument("--inter-max-um", type=float, default=1000.0, dest="inter_max_um",
+                   help="drop a co-inflation inter-mesh spring when the nearest neighbour molecule is farther than "
+                        "this (um; default 1000 = 1mm) -- so a wrap with a LOCALLY ABSENT neighbour (incomplete/"
+                        "patchy field) is not tethered to a distant molecule of it. 0 = off (old behaviour).")
     p.add_argument("--device", default="cuda", help="cuda | cpu")
     _add_threads(p)
     p.set_defaults(func=_unwrap_thermoform)
