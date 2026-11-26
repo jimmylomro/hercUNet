@@ -2,7 +2,11 @@
 
 Console script ``hercunet.unwrap.cli:main``. Takes a winding-field solve ``.npz`` and turns its integer
 level-sets into inflation-ready meshes, balloon-inflates + moulds them, and reads the whole scroll off as a
-VC3D ``tifxyz`` spiral. Subcommands: ``mesh`` / ``inflate`` / ``mould`` / ``thermoform``.
+VC3D ``tifxyz`` spiral. Subcommands: ``mesh`` / ``mask`` / ``inflate`` / ``mould`` / ``thermoform``.
+
+``mask`` confines a field we did not solve (e.g. a third-party one) to the papyrus body using any material-
+density volume -- sheet preds OR the raw CT scan -- so it can feed the same pipeline our own (solve-time-masked)
+fields do.
 
 The winding-field *solver* that produces the input ``.npz`` is a separate, private component and is not part
 of this CLI — ``hercunwrap`` consumes a field, it does not solve one. Any monotone-outward winding field
@@ -50,6 +54,17 @@ def _unwrap_mould(args):
         ov["mould_scale"] = args.mould_scale
     mould_step(args.inflated, args.out, capverts=args.capverts, anim=args.anim,
                capture_every=args.capture_every, device=args.device, overrides=ov)
+
+
+def _unwrap_mask(args):
+    from .caps import apply_caps
+    apply_caps(args.threads)
+    from .meshing.field_mask import mask_field_npz
+    out = mask_field_npz(args.npz, args.material, args.out, voxel_um=args.voxel_um,
+                         material_voxel_um=args.material_voxel_um, mass_frac=args.mass_frac,
+                         bridge_um=args.bridge_um, mask_every=args.mask_every, axial_crop=args.axial_crop,
+                         dip_mm=args.dip_mm, erode_mm=args.erode_mm, vmax=args.vmax)
+    print(f"wrote {out}")
 
 
 def _unwrap_thermoform(args):
@@ -122,6 +137,34 @@ def _add_unwrap_mould(sub):
     p.set_defaults(func=_unwrap_mould)
 
 
+def _add_unwrap_mask(sub):
+    p = sub.add_parser("mask",
+                       help="mask a field .npz to scroll material with ANY volume (sheet preds OR raw CT)",
+                       description="Confine a winding-field npz's theta_cart to the papyrus body using a material-"
+                                   "density volume -- our sheet predictions OR the raw CT scan (they correlate). "
+                                   "Applies the 99%% in-plane enclosure + axial dip-crop + morphological opening and "
+                                   "writes a masked npz the `thermoform` pipeline consumes. For masking fields we did "
+                                   "NOT solve (ours are masked at solve time); scale is taken from the npz.")
+    p.add_argument("npz", metavar="NPZ", help="field npz (theta_cart/level/z0_l0[/voxel_um])")
+    p.add_argument("material", metavar="ZARR",
+                   help="material-density volume: a multiscale OME-Zarr (preds OR CT); local/s3/http(s)")
+    p.add_argument("--out", default=None, metavar="NPZ", help="output masked npz (default <npz>_masked.npz)")
+    p.add_argument("--voxel-um", type=float, default=None, dest="voxel_um",
+                   help="override um per L0 world voxel (default: read from the npz)")
+    p.add_argument("--material-voxel-um", type=float, default=None, dest="material_voxel_um",
+                   help="override the material volume's L0 um for z registration (default: its own metadata)")
+    p.add_argument("--mass-frac", type=float, default=0.99, dest="mass_frac", help="in-plane enclosure fraction")
+    p.add_argument("--bridge-um", type=float, default=400.0, dest="bridge_um", help="inter-wrap gap bridge (um)")
+    p.add_argument("--mask-every", type=int, default=8, dest="mask_every",
+                   help="recompute the in-plane mask every N slices (reused in between)")
+    p.add_argument("--no-axial-crop", dest="axial_crop", action="store_false", help="skip the axial body dip-crop")
+    p.add_argument("--dip-mm", type=float, default=1.5, dest="dip_mm", help="axial dip spatial scale (mm)")
+    p.add_argument("--erode-mm", type=float, default=1.1, dest="erode_mm", help="opening radius (mm); 0 = off")
+    p.add_argument("--vmax", type=float, default=None, help="material normalisation (default dtype max)")
+    _add_threads(p)
+    p.set_defaults(func=_unwrap_mask)
+
+
 def _add_unwrap_thermoform(sub):
     p = sub.add_parser("thermoform",
                        help="field .npz -> VC3D tifxyz: FULL multi-wrap pipeline (extract N levels -> co-inflate "
@@ -168,6 +211,7 @@ def main(argv=None) -> None:
                     "Consumes a winding field (.npz); the field solver itself is not part of this release.")
     cmds = p.add_subparsers(dest="command", metavar="<command>", required=True)
     _add_unwrap_mesh(cmds)
+    _add_unwrap_mask(cmds)
     _add_unwrap_inflate(cmds)
     _add_unwrap_mould(cmds)
     _add_unwrap_thermoform(cmds)
