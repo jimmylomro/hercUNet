@@ -36,6 +36,128 @@ winding field .npz
 
 ---
 
+## Coordinates & resolution — get this right first (works for ANY field)
+
+> **The single most important thing** when bringing in a winding field — ours, LimeGS's, or one extracted by any
+> other method — is matching its **coordinate frame and resolution** to the scan you will mask, thermoform and
+> view against. Get it wrong and the mesh lands in the wrong place or at the wrong physical scale (and the mould
+> min-gap / mm readouts are wrong); get it right and meshing, masking and VC3D placement all "just work". This
+> section is the mental model and a cheap debug recipe. **If a field looks misplaced in VC3D, the cause is almost
+> always here.**
+
+### The npz contract
+
+`hercunwrap` consumes a tiny `.npz`. Four keys carry all the geometry:
+
+- **`theta_cart`** — float32 `(Z, Y, X)` winding volume, one scalar per grid node, **`NaN` outside the scroll
+  body** (that NaN *is* the mask). A wrap is an **integer** iso-level of `theta` (marching-cubes extracts `θ = k`),
+  so whatever units a field ships in must be rescaled to **1.0 per wrap** before import (we do `theta = phi /
+  sheet_step`).
+- **`level`** — the pyramid level of the grid: **one grid node spans `2**level` of the scan's L0 voxels.**
+  `grid_to_world` multiplies grid coordinates by `s = 2**level`, so **the mesh and the output `tifxyz` come out in
+  the scan's L0 voxel coordinates** — this is what makes VC3D place them.
+- **`z0_l0`** — the grid's z origin in L0 voxels (0 if it starts at the scan top; set it if the field is a z-band).
+- **`voxel_um`** (optional) — the field node **pitch** in µm (`= L0_µm × 2**level`; the solve and `showcase` store
+  it this way). The pipeline divides it back by `2**level` to get **µm per L0 voxel**, which scales every physical
+  (mm/µm) readout and the mould inter-sheet min-gap. **Absent → it assumes 8.64 µm** (our PHerc1447 / 0175A L0).
+  *This is the one value you must get right for a field from a non-8.64 µm scan.*
+
+### Two numbers fully specify a field's coordinates
+
+Everything the importer does reduces to two physical quantities:
+
+1. **the field node pitch** — the physical distance (µm) between adjacent grid nodes (i.e. how coarse the field
+   is), and
+2. **the target scan's L0 voxel size** (µm) — the scan you will register against.
+
+From these, **`level = log2(pitch / L0_µm)`**, and the grid lands exactly on the scan's L0 grid. Write those two
+numbers down for any field before you import it.
+
+### What resolution was the field extracted at?
+
+- **Ours** are typically solved at **L4 of an 8.64 µm scan = 138.24 µm** node pitch (the `coarse_l4` fields the
+  thermoform runs use); an L3 run is ~69 µm. L0 is 8.64 µm, so the `voxel_um` default is correct and **no flags
+  are needed**.
+- **LimeGS's released Paris 4 field** is **307.2 µm** node pitch (`= 2.4 µm × 128`), a **whole-scroll coarse**
+  reference — about as coarse as is still thermoform-able. (His finer releases are either a different scan,
+  PHerc0175A, or a sparse per-level checkpoint, not a dense whole-scroll field.)
+
+### What a provider's metadata gives you — and what we take (LimeGS, worked)
+
+LimeGS ships a sibling `field.json`; these are the fields that matter and how they map to our contract:
+
+| `field.json` | value (Paris 4) | what it means | what we derive |
+|---|---|---|---|
+| `calibration.sheet_step` | 1.1925 | phi units per wrap | `theta = phi / sheet_step` → wraps are integers |
+| `geometry.voxel_um` | 9.6 | the **frame base voxel** µm (his frame is **L2**) | the unit `level`/`spacing` are counted in |
+| `geometry.spacing_xyz` | [32, 32, 32] | node spacing in **frame** voxels | `pitch = spacing × frame_voxel = 32 × 9.6 = 307.2 µm` |
+| `geometry.frame` | `PHercParis4/…:L2` | the coordinate frame (L2, 9.6 µm/unit) | tells you it is **NOT** L0 |
+| `geometry.origin_xyz` | [0, 0, 0] | grid origin | `z0_l0` |
+
+**The trap (and it generalises to any provider):** his frame is **L2 (9.6 µm)**, so a naive import gives
+`level = log2(32) = 5` and the field sits on a **9.6 µm (Paris 4 L2)** grid — internally self-consistent, but it
+will **not** drop onto the open-data Paris 4 scan at L0 (2.4 µm) without a ×4. Any field may be published relative
+to a coarse frame like this; you must re-express it on the scan's **true L0**.
+
+### The flag that fixes it: `--l0-voxel-um`
+
+Tell the importer the **target scan's true L0 µm** and it recomputes everything onto that grid (same physical
+pitch, new level/base):
+
+```bash
+hercunwrap import-field  field.zarr  limegs.npz  --l0-voxel-um 2.4
+#  level 5 (9.6µm L2 frame)  ->  level 7 (2.4µm L0);  pitch stays 307.2µm;  world grid 593×128 ≈ Paris4 L0
+```
+
+Decision rule for ANY field:
+
+- field already on the scan's L0 (frame voxel == scan L0 µm, e.g. ours at 8.64 µm)? → **no flag**; the importer's
+  inferred `level` is already right.
+- field on a coarse frame (LimeGS's L2, or any `…:L{n}` frame)? → **`--l0-voxel-um <scan L0 µm>`**.
+- no `field.json` at all? → set it by hand: **`--level <k>`** and **`--voxel-um <frame base µm>`** (the base /
+  per-world-voxel µm; the importer stamps `pitch = base × 2**level`).
+
+### Verify the match (one arithmetic check)
+
+The imported field's **world extent = `grid shape × 2**level`** must ≈ the **scan's L0 dims**. LimeGS Paris 4:
+`593×256×256 × 128 = 75904×32768×32768 ≈ 75784×32693×32693` (real Paris 4 L0) → registered. Ours: `coarse_l4
+(1519×522×522) × 16 = 24304×8352×8352 ≈` the 1447 L0 (`24297×8343×8343`). **If your world extent is off by a
+power of two, your `level` / `--l0-voxel-um` is wrong** — fix it before anything else.
+
+### Debug FIRST: npz → VC3D zarr → look at it
+
+**Before you thermoform, prove the coordinates by eye.** Build the npz, then encode it into a VC3D **volume
+overlay** and attach it over the scan — if it lands on the scroll, your coordinates are right; if it's in a corner
+or the wrong size, your `level`/`--l0-voxel-um` is wrong and you've caught it in seconds instead of after a full
+run:
+
+```bash
+hercunwrap import-field  field.zarr  f.npz  --l0-voxel-um 2.4
+hercunwrap mask          f.npz  <scan-CT.zarr>  --no-axial-crop  --out f_masked.npz   # see masking quirks below
+hercunwrap vc3d-zarr     f_masked.npz  f.zarr  --ref-scan <scan-CT.zarr>  --fill-to 3
+# attach f.zarr in VC3D (max display resolution 3) — it should sit exactly on the scroll body
+```
+
+`vc3d-zarr --ref-scan` mirrors the scan's real pyramid so VC3D's `sameGrid` passes; this is the cheapest possible
+coordinate check and the first thing to do with any new field.
+
+### Masking quirks
+
+A field you did **not** solve is dense over its whole box (no body mask), so you must `mask` it before meshing.
+Three things to know:
+
+- **Any material-density volume works** — our sheet predictions **or the raw CT scan** (CT density tracks papyrus
+  mass almost exactly). Pass whichever you have; add `--material-voxel-um` if the volume's own metadata L0 µm is
+  wrong.
+- **Registration is automatic** by physical voxel size: the material is read at the pyramid level nearest the
+  field, then XY-resized to the field grid and z-scaled by the voxel ratio. You do **not** need the scan's L0 — a
+  coarse level (even the scan's coarsest) is plenty, which avoids a huge download.
+- **The axial dip-crop assumes RAW CT with dense holder end-blobs.** For a **pre-masked** scan (`…-masked.zarr`,
+  holder already removed) there is no end-gap, so it over-crops on noise — pass **`--no-axial-crop`** (full detail
+  in the `mask` warning below). The in-plane enclosure + opening alone then give the correct whole-scroll body.
+
+---
+
 ## Consuming a third-party winding field (e.g. LimeGS)
 
 Our own solver masks the field to the scroll body **at solve time**. A field we did *not* solve is typically
@@ -77,23 +199,58 @@ raw CT scan** (bright papyrus vs dark air tracks the sheet mass almost exactly, 
 pipenv run hercunwrap mask  limegs.npz  <paris4-CT.zarr>  --out limegs_masked.npz
 #   --material-voxel-um  the volume's L0 um for z registration (default: its own metadata)
 #   --mass-frac 0.99  --bridge-um 400  --dip-mm 1.5  --erode-mm 1.1   (the gate parameters)
+#   --no-axial-crop     SKIP the axial dip-crop (see warning below)
 ```
 
 With the field imported at the scan's L0 (both `2.4 µm` for Paris 4), the CT registers automatically — XY is
 resized to the field grid and z is scaled by the physical voxel ratio.
 
+> **⚠️ The axial dip-crop assumes an UNMASKED scan with dense holding material at the scroll ends — use
+> `--no-axial-crop` if your scan already masks that out.** The axial gate was figured out to crop PHerc1447's
+> *holding/support material* (the dense end-blobs our raw-CT solve sees, separated from the body by a near-empty
+> z-gap). It detects that gap as the two most prominent dips in the per-z material-mass profile. **If the scan you
+> mask against has already removed the support material** — e.g. the open-data **`…-masked.zarr`** volumes, where
+> the holder is gone — there is no real gap, so the dip-crop finds none and will **over-crop on noise** (on the
+> LimeGS Paris 4 field it cut the body to ~14 % of z). Pass **`--no-axial-crop`** in that case: the 99 % in-plane
+> enclosure + morphological opening already give the correct whole-scroll body. (This is a 1-D heuristic for a
+> specific scan condition, not a general holder detector — it only applies to raw, unmasked CT with inline
+> support blobs.)
+
 ### End to end (LimeGS Paris 4)
 
 ```bash
 pipenv run hercunwrap import-field  field.zarr  limegs.npz  --l0-voxel-um 2.4
-pipenv run hercunwrap mask          limegs.npz  <paris4-CT.zarr>  --out limegs_masked.npz
+pipenv run hercunwrap mask          limegs.npz  <paris4-CT.zarr>  --no-axial-crop  --out limegs_masked.npz
 pipenv run hercunwrap thermoform    limegs_masked.npz \
   --levels <band within theta>  --spiral 2.0  --work ./work --out ./seg \
   --coord-space "PHercParis4/20260411134726@L0"
 ```
 
+(`--no-axial-crop` because the open-data Paris 4 volume is a `…-masked.zarr` with the holder already removed — see
+the warning above.) To eyeball the masked field as a volume overlay first, encode it with
+[`vc3d-zarr`](#inspecting-a-field-in-vc3d).
+
 The output `tifxyz` is then in Paris 4 **L0 (2.4 µm)** voxels — ready for `vc_object_ingest --surface` onto the
 open-data Paris 4 scan (§C).
+
+### Inspecting a field in VC3D
+
+To look at a winding field (imported, masked, or ours) as a **volume overlay** in VC3D — not a surface — encode
+its npz into an OME-Zarr with **`vc3d-zarr`**, mirroring the target scan's pyramid:
+
+```bash
+pipenv run hercunwrap vc3d-zarr  limegs_masked.npz  field_masked.zarr \
+  --ref-scan <paris4-CT.zarr>  --fill-to 3  --name LimeGS-Paris4-masked
+```
+
+- **`--ref-scan`** (strongly recommended): the target scan volume whose pyramid + L0 µm to mirror, so VC3D's
+  `sameGrid` places the overlay correctly. Without it the L0 dims are extrapolated from the field and will likely
+  not register. The field's level may be coarser than the scan's deepest published level (a 307.2 µm field is L7
+  vs a scan published to L5) — the extra levels are added by ceil-halving.
+- θ is written at the field's own level; the other levels down to **`--fill-to`** (default 3) are resampled from
+  it (the **float** winding is interpolated and then encoded per plane, which is what makes the render smooth —
+  nearest-upsampling the encoded uint8 gives hard blocks); finer levels stay empty.
+- Attach the `.zarr` in VC3D and set **max display resolution = `--fill-to`** (3). `0` = outside / masked.
 
 ---
 

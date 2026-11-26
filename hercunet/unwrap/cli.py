@@ -2,12 +2,13 @@
 
 Console script ``hercunet.unwrap.cli:main``. Takes a winding-field solve ``.npz`` and turns its integer
 level-sets into inflation-ready meshes, balloon-inflates + moulds them, and reads the whole scroll off as a
-VC3D ``tifxyz`` spiral. Subcommands: ``mesh`` / ``import-field`` / ``mask`` / ``inflate`` / ``mould`` /
-``thermoform``.
+VC3D ``tifxyz`` spiral. Subcommands: ``mesh`` / ``import-field`` / ``mask`` / ``vc3d-zarr`` / ``inflate`` /
+``mould`` / ``thermoform``.
 
 ``import-field`` + ``mask`` bring in a field we did NOT solve (e.g. LimeGS's released Paris4 field): convert its
 zarr to our npz, then confine it to the papyrus body with any material-density volume (sheet preds OR the raw CT
-scan), so it feeds the same pipeline our own (solve-time-masked) fields do.
+scan), so it feeds the same pipeline our own (solve-time-masked) fields do. ``vc3d-zarr`` encodes a field npz as a
+VC3D volume overlay to eyeball it.
 
 The winding-field *solver* that produces the input ``.npz`` is a separate, private component and is not part
 of this CLI — ``hercunwrap`` consumes a field, it does not solve one. Any monotone-outward winding field
