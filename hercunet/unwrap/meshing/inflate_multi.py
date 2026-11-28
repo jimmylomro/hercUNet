@@ -141,7 +141,8 @@ class MultiInflator:
                  edge_compliance_power=0.0, mould=0.0, mould_scale=1.0, mould_wall=0.12,
                  mould_start=100, mould_ramp=100, mould_friction=0.0, plastic=0.0, axial_pressure_floor=1.0,
                  radius_pct=0.90, min_gap_um=10.0, voxel_um=8.64, local_radius_pow=0.0, local_radius_cap=8.0,
-                 cylinder_from_local_median=False, locked_axis_centre_world=None, log=_log):
+                 cylinder_from_local_median=False, cylinder_blend=True, cylinder_blend_s0=0.45,
+                 cylinder_blend_s1=0.70, cylinder_blend_g=1.0, locked_axis_centre_world=None, log=_log):
         self.dev = torch.device(device if torch.cuda.is_available() else "cpu")
         self.log = log
         self.voxel_um = float(voxel_um)                           # L0 um per world voxel (8.64 = PHerc1447/0175A scans)
@@ -280,6 +281,10 @@ class MultiInflator:
         # no capsule span -- robust to runaway verts by construction. -------------------------------------------
         self.radius_pct = float(radius_pct)
         self.cylinder_from_local_median = bool(cylinder_from_local_median)   # size support+mould cyls from median local radius
+        self.cylinder_blend = bool(cylinder_blend)                           # solidity-keyed blend median<->P90 (thin->med, fat->g*P90)
+        self.cylinder_blend_s0 = float(cylinder_blend_s0)                    # solidity s=r_med/r_p90 below which R = pure median
+        self.cylinder_blend_s1 = float(cylinder_blend_s1)                    # solidity above which R = g*P90
+        self.cylinder_blend_g = float(cylinder_blend_g)                      # outer overshoot: fat round wraps sit at g*P90
         self.min_gap_n = (float(min_gap_um) * 1e-3) / (self.sim_scale * self.mm_per_vox)   # um floor -> normalised units
         if locked_axis_centre_world is not None:              # inherit the axis+centre fixed during inflation
             c_w, a_w = locked_axis_centre_world
@@ -328,27 +333,58 @@ class MultiInflator:
 
     def _fit_radii(self, Xn):
         """Per-wrap concentric radius, then a strictly-increasing safeguard R_m = max(R_self_m, R_{m-1}+min_gap)
-        (needed for a proper multi-wrap diffeomorphism -- concentric, non-crossing). R_self is either the
-        radius_pct quantile of the SHARED-AXIS radial (default, P90) or, with cylinder_from_local_median, each
-        wrap's MEDIAN LOCAL tube radius (per-slice centreline -- the real tube, not fold-tip-inflated). Returns
-        (R_by_mesh[M], R_self[M])."""
+        (needed for a proper multi-wrap diffeomorphism -- concentric, non-crossing). R_self is one of three modes:
+          * default (P90): the radius_pct quantile of the SHARED-AXIS radial -- the outer envelope, fold-tip-inflated;
+          * cylinder_from_local_median: each wrap's MEDIAN LOCAL tube radius (per-slice centreline -- the real thin
+            tube, so a crumpled near-umbilicus wrap gets a reachable wall instead of an oversized fold-tip one);
+          * cylinder_blend: a SOLIDITY-KEYED blend of the two. s = r_med / r_p90 is the wrap's fold-solidity (what
+            fraction of the P90 envelope is solid tube vs fold-tip air): thin crumpled wraps have small s, fat round
+            wraps s->1. With w = smoothstep((s-s0)/(s1-s0)), R = r_med + w*(g*r_p90 - r_med) -- thin wraps (w~0) get
+            their reachable median wall, fat wraps (w~1) get g*P90 (at/above the inflated bulk, so no compression),
+            and the transition is sharp enough to keep inner~=median while mid/outer~=g*P90.
+        Returns (R_by_mesh[M], R_self[M])."""
         c, a = self.mould_c0, self.mould_a0
+
+        def r_p90_of(m):
+            rel = Xn[(self.mesh_v == m) & self.sheet_v] - c
+            s = rel @ a
+            return torch.quantile(torch.linalg.norm(rel - s[:, None] * a, dim=1), self.radius_pct).clamp_min(1e-6)
+
         R_self = torch.empty(self.M, device=self.dev)
-        if self.cylinder_from_local_median:
+        blend_rows = None
+        if self.cylinder_from_local_median:                                # explicit pure-median (overrides the default blend)
             r_loc = self._local_tube_radius(Xn)
             for m in range(self.M):
                 R_self[m] = torch.median(r_loc[(self.mesh_v == m) & self.sheet_v]).clamp_min(1e-6)
-        else:
+        elif self.cylinder_blend:                                          # DEFAULT: solidity-keyed median<->P90 blend
+            r_loc = self._local_tube_radius(Xn)
+            s0, s1, g = self.cylinder_blend_s0, self.cylinder_blend_s1, self.cylinder_blend_g
+            blend_rows = []
             for m in range(self.M):
-                rel = Xn[(self.mesh_v == m) & self.sheet_v] - c
-                s = rel @ a
-                r = torch.linalg.norm(rel - s[:, None] * a, dim=1)
-                R_self[m] = torch.quantile(r, self.radius_pct)
+                r_med = torch.median(r_loc[(self.mesh_v == m) & self.sheet_v]).clamp_min(1e-6)
+                r_p90 = r_p90_of(m)
+                sol = (r_med / r_p90).clamp(0.0, 1.0)
+                t = ((sol - s0) / max(s1 - s0, 1e-6)).clamp(0.0, 1.0)
+                w = t * t * (3.0 - 2.0 * t)                                 # smoothstep
+                R_self[m] = r_med + w * (g * r_p90 - r_med)
+                blend_rows.append((float(r_med), float(r_p90), float(sol), float(w)))
+        else:                                                              # --no-cylinder-blend: plain P90 envelope
+            for m in range(self.M):
+                R_self[m] = r_p90_of(m)
         R = R_self.clone()
         for m in range(1, self.M):
             R[m] = torch.maximum(R_self[m], R[m - 1] + self.min_gap_n)
-        if self.cylinder_from_local_median and self.M > 1:                 # diffeo check: naturally increasing?
-            raw = R_self.detach().cpu().numpy(); mmm = self.sim_scale * self.mm_per_vox
+        mmm = self.sim_scale * self.mm_per_vox
+        if blend_rows is not None:
+            nat = bool(np.all(np.diff(R_self.detach().cpu().numpy()) > 0)) if self.M > 1 else True
+            self.log(f"  cylinder R from SOLIDITY BLEND (s0={self.cylinder_blend_s0:g} s1={self.cylinder_blend_s1:g} "
+                     f"g={self.cylinder_blend_g:g}) -> "
+                     f"{'naturally increasing (diffeo OK)' if nat else 'NOT monotonic -> min-gap ENFORCED (check wraps)'}")
+            for m, (rm, rp, sol, w) in enumerate(blend_rows):
+                self.log(f"    wrap {m}: r_med={rm * mmm:.2f}mm r_p90={rp * mmm:.2f}mm s={sol:.3f} w={w:.2f} "
+                         f"-> R={float(R_self[m]) * mmm:.2f}mm ({100 * w:.0f}% toward {self.cylinder_blend_g:g}xP90)")
+        elif self.cylinder_from_local_median and self.M > 1:               # diffeo check: naturally increasing?
+            raw = R_self.detach().cpu().numpy()
             nat = bool(np.all(np.diff(raw) > 0))
             self.log(f"  cylinder R from MEDIAN local radius: raw={np.round(raw * mmm, 3)} mm -> "
                      f"{'naturally increasing (diffeo OK)' if nat else 'NOT monotonic -> min-gap ENFORCED (check wraps)'}")
@@ -1195,7 +1231,9 @@ def run_multi_mould(meshes, steps=1500, ramp=30, report_every=25, out=None, anim
 # ---------------------------------------------------------------- fused continuous driver
 def run_multi_inflate_mould(meshes, out=None, anim=None, capture_every=0, keep_traj=None, fps=14,
                             device="cuda", voxel_um=8.64, inter_max_um=1000.0,
-                            local_radius_pow=0.0, local_radius_cap=8.0, cylinder_from_local_median=False, log=_log,
+                            local_radius_pow=0.0, local_radius_cap=8.0, cylinder_from_local_median=False,
+                            cylinder_blend=True, cylinder_blend_s0=0.45, cylinder_blend_s1=0.70, cylinder_blend_g=1.0,
+                            log=_log,
                             inflate_kw=None, mould_kw=None, inflate_steps=5000, inflate_ramp=500, mould_steps=1500,
                             mould_ramp=30, report_every=25):
     """ONE continuous co-inflation -> co-mould in a SHARED WORLD frame: inflate the nested wraps, then (with the
@@ -1208,6 +1246,9 @@ def run_multi_inflate_mould(meshes, out=None, anim=None, capture_every=0, keep_t
     inflate_kw["local_radius_pow"] = local_radius_pow; mould_kw["local_radius_pow"] = local_radius_pow  # thin-membrane relax (both)
     inflate_kw["cylinder_from_local_median"] = cylinder_from_local_median                               # size cyls from median local radius
     mould_kw["cylinder_from_local_median"] = cylinder_from_local_median
+    for kk, vv in (("cylinder_blend", cylinder_blend), ("cylinder_blend_s0", cylinder_blend_s0),          # solidity-keyed median<->P90 blend
+                   ("cylinder_blend_s1", cylinder_blend_s1), ("cylinder_blend_g", cylinder_blend_g)):
+        inflate_kw[kk] = vv; mould_kw[kk] = vv
     inflate_kw["local_radius_cap"] = local_radius_cap; mould_kw["local_radius_cap"] = local_radius_cap
     offs = np.cumsum([0] + [len(V) for (V, F, n) in meshes])
     traj_dir = _traj_dir(keep_traj, anim, capture_every, "multi_im_traj_")

@@ -90,13 +90,15 @@ def _unwrap_thermoform(args):
     from .caps import apply_caps
     apply_caps(args.threads)
     from .meshing.thermoform_multi import multi_pipeline, _parse_levels
-    multi_pipeline(args.npz, _parse_levels(args.levels), args.work, args.out, spiral=args.spiral, cw=args.cw,
+    multi_pipeline(args.npz, _parse_levels(args.levels), args.work, args.out, spiral=args.spiral, cw=not args.ccw,
                    workers=args.workers, target_faces=args.target_faces, carve_eps=args.carve_eps,
                    skip_mesh=args.skip_mesh, anim=args.anim, coord_space=args.coord_space,
                    jump_factor=args.jump_factor, device=args.device, name=args.name, voxel_um=args.voxel_um,
                    inter_max_um=args.inter_max_um,
                    local_radius_pow=args.local_radius_pow, local_radius_cap=args.local_radius_cap,
                    cylinder_from_local_median=args.cylinder_from_local_median,
+                   cylinder_blend=args.cylinder_blend, cylinder_blend_s0=args.cylinder_blend_s0,
+                   cylinder_blend_s1=args.cylinder_blend_s1, cylinder_blend_g=args.cylinder_blend_g,
                    inflate_overrides=(dict(pressure=args.pressure) if args.pressure is not None else None))
 
 
@@ -253,7 +255,8 @@ def _add_unwrap_thermoform(sub):
     p.add_argument("--out", required=True, metavar="DIR", help="output dir for the tifxyz segment(s)")
     p.add_argument("--spiral", type=float, default=None,
                    help="windings per level-set (float, e.g. 2.0) -> ONE whole-scroll spiral; omit -> per-wrap cylinders")
-    p.add_argument("--cw", action="store_true", help="spiral clockwise (default counter-clockwise)")
+    p.add_argument("--ccw", action="store_true",
+                   help="read the spiral COUNTER-CLOCKWISE; default is clockwise (the real scroll winding sense)")
     p.add_argument("--name", default=None, help="segment name (spiral mode; default spiral_L<min>-<max>)")
     p.add_argument("--workers", type=int, default=None,
                    help="parallel extraction carves (default #levels; CAP for many levels -- each carve is RAM-heavy)")
@@ -283,10 +286,19 @@ def _add_unwrap_thermoform(sub):
     p.add_argument("--local-radius-cap", type=float, default=8.0, dest="local_radius_cap",
                    help="max loosening factor for --local-radius-pow (default 8)")
     p.add_argument("--cylinder-local-median", action="store_true", dest="cylinder_from_local_median",
-                   help="size the support + mould cylinders from each wrap's MEDIAN LOCAL tube radius (per-slice "
-                        "centreline, the real tube) instead of the P90 of shared-axis radial (fold-tip-inflated). "
-                        "Keeps the strictly-increasing min-gap for the concentric diffeomorphism + logs a monotonicity "
-                        "check. Default off (P90).")
+                   help="force PURE median-local cylinder sizing -- EVERY wrap on its median LOCAL tube radius "
+                        "(per-slice centreline). Overrides the default blend. Rarely needed: the default blend "
+                        "already gives thin wraps their median wall; use this only to put the fat wraps on theirs too.")
+    p.add_argument("--no-cylinder-blend", action="store_false", dest="cylinder_blend",
+                   help="DISABLE the default solidity blend and size every cylinder from the plain P90 shared-axis "
+                        "envelope (the old default). Thin near-umbilicus wraps then under-fill (they can't reach "
+                        "that fold-tip-inflated wall). The blend is ON by default.")
+    p.add_argument("--cylinder-blend-s0", type=float, default=0.45, dest="cylinder_blend_s0",
+                   help="blend: fold-solidity s=r_med/r_p90 below which the cylinder is the pure median tube wall (default 0.45)")
+    p.add_argument("--cylinder-blend-s1", type=float, default=0.70, dest="cylinder_blend_s1",
+                   help="blend: solidity above which the cylinder is g*P90 (default 0.70)")
+    p.add_argument("--cylinder-blend-g", type=float, default=1.0, dest="cylinder_blend_g",
+                   help="blend: fat round wraps sit at g*P90 (default 1.0 = exactly their P90 envelope; >1 adds an outer margin)")
     p.add_argument("--device", default="cuda", help="cuda | cpu")
     _add_threads(p)
     p.set_defaults(func=_unwrap_thermoform)

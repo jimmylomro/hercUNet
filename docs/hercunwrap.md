@@ -222,13 +222,18 @@ resized to the field grid and z is scaled by the physical voxel ratio.
 pipenv run hercunwrap import-field  field.zarr  limegs.npz  --l0-voxel-um 2.4
 pipenv run hercunwrap mask          limegs.npz  <paris4-CT.zarr>  --no-axial-crop  --out limegs_masked.npz
 pipenv run hercunwrap thermoform    limegs_masked.npz \
-  --levels 0:1:9  --spiral 1.0  --work ./work --out ./seg \
+  --levels 0:1:9  --spiral 1.0  --cylinder-blend  --work ./work --out ./seg \
   --coord-space "PHercParis4/20260411134726@L0"
 ```
 
 (`--spiral 1.0` because the imported θ is in winding units and the `--levels` step is 1 — see the ⚠️ `--levels` /
 `--spiral` note under **`hercunwrap thermoform`** in §A. Pick the `0:1:9` band anywhere inside his θ range
 `[−137, +34]`.)
+
+(`--cylinder-blend` sizes each wrap's mould cylinder by its fold-solidity — thin near-umbilicus wraps get a
+reachable median-tube wall, fat outer wraps sit on their P90 envelope — so a band that spans both inflates
+uniformly. Omit it for the plain P90 default; see the cylinder-sizing bullet under **`hercunwrap thermoform`**.
+The spiral reads **clockwise** by default, the real scroll sense; add `--ccw` to flip it.)
 
 (`--no-axial-crop` because the open-data Paris 4 volume is a `…-masked.zarr` with the holder already removed — see
 the warning above.) To eyeball the masked field as a volume overlay first, encode it with
@@ -273,6 +278,22 @@ Runs all stages with the **settled recipes as defaults**, so a bare command repr
 marching-cubes + topology repair of each level, co-inflation of all wraps coupled by inter-mesh springs,
 co-mould onto concentric cylinders, then the diffeomorphism read-off (cleanup + tear/crossing masks + in-paint).
 
+**After the run — attach the `tifxyz` to a VC3D store.** A `--spiral` run writes ONE whole-scroll segment to
+`--out/<name>/` (the cleaned lattice) plus a hole-filled sibling `--out/<name>_inpaint/` (the one to view). Ingest
+the in-painted segment into your `.vcobj` store as a **surface**, bound to the scan's volume UUID at L0 scale
+(the integer `1`, or VC3D shows it as "not bound to current volume"):
+
+```bash
+vc_object_ingest --db /path/to/Paris4.vcobj --author $USER \
+  --surface ./seg/<name>_inpaint --coordinates 20260411134726 1 --tag thermoform-spiral
+```
+
+The volume UUID is the one in the segment's `meta.json` `vc_open_data_coordinate_space` (`PHercParis4/<uuid>@L0`),
+i.e. the scan you thermoformed against. Then **attach the `.vcobj` in VC3D** (detach + reattach if it is already
+open) with that same volume current, and the spiral appears over the scroll. Full ingest details + the binding
+gotcha are in [§C, Into VC3D](#c-into-vc3d). (Each segment's `meta.json` `name`/`uuid` must be unique within a
+store — pass a distinct `--name` per run, or re-ingesting a run with the same name collides.)
+
 > **⚠️⚠️ READ THIS — `--levels` and `--spiral` are DIFFERENT axes; set them consistently or the spiral winds
 > wrong. ⚠️⚠️**
 >
@@ -283,7 +304,8 @@ co-mould onto concentric cylinders, then the diffeomorphism read-off (cleanup + 
 >   `min:step:max` range: `3:10` = 3,4,…,10; `0:2:9` = 0,2,4,6,8,10.)
 > - **`--spiral W`** is how many **windings — full 2π turns —** the read-off lays down **between each adjacent pair
 >   of extracted level-sets**; the whole-scroll spiral then spans `(#levels − 1) × W` turns. **Omit `--spiral`** and
->   there is no spiral — you get one plain cylinder segment per level instead. `--cw` flips the sense (default CCW).
+>   there is no spiral — you get one plain cylinder segment per level instead. The read-off spirals **clockwise by
+>   default** (the real scroll winding sense); `--ccw` flips it to counter-clockwise.
 > - **The two MUST agree:** `W` must be the **true number of windings between your adjacent `--levels`**, which
 >   depends on **how the field maps θ → windings**:
 >   - **A field brought in with `import-field`** has **`θ = φ / sheet_step`, so θ is already in winding units — one
@@ -313,7 +335,23 @@ co-mould onto concentric cylinders, then the diffeomorphism read-off (cleanup + 
   range (`3:10`). **Field values, not winding indices** — see the ⚠️ note above.
 - `--spiral W`: windings per **adjacent level-set gap** → ONE whole-scroll spiral; omit → one cylinder per level.
   For an `import-field` npz this is just the **`--levels` step** (the example's `2.2` is for our own field). See
-  the ⚠️ note. `--cw` flips the winding sense.
+  the ⚠️ note. `--ccw` flips the winding sense (default is **clockwise**, the real scroll sense).
+- **Cylinder sizing (how the per-wrap mould/support radii are chosen)** — three modes, all keeping the
+  strictly-increasing min-gap for the concentric diffeomorphism:
+  - *default (P90):* each wrap's radius is the **90th percentile** of its vertices' distance from the shared axis —
+    the outer envelope. Fine when all wraps are comparably fat, but a **thin near-umbilicus wrap** can't stretch its
+    under-tensioned membrane out to that fold-tip-inflated wall, so it under-fills (≈0.2 fill).
+  - `--cylinder-local-median`: size from each wrap's **median LOCAL tube radius** (per-slice centreline — the real
+    tube, robust to off-axis/bent wraps). This rescues the thin wraps (they get a *reachable* wall), but on a fat
+    wrap the median sits inside the inflated bulk, so capping to it can **compress** the membrane (post-plastic-reset
+    it buckles into high-frequency wrinkles rather than shrinking cleanly).
+  - `--cylinder-blend` **(recommended for a stack spanning thin AND fat wraps):** a **solidity-keyed blend** of the
+    two. `s = r_med / r_p90` is the wrap's fold-solidity (what fraction of the P90 envelope is solid tube vs fold-tip
+    air); with `w = smoothstep((s − s0)/(s1 − s0))`, the radius is `R = r_med + w·(g·r_p90 − r_med)`. Thin crumpled
+    wraps (small `s`) get their reachable median wall; fat round wraps (`s → 1`) get `g·P90` — at or just above the
+    inflated bulk, so **no compression**. Tunables `--cylinder-blend-s0 0.45 --cylinder-blend-s1 0.70
+    --cylinder-blend-g 1.05` (defaults) make inner ≈ median and mid/outer ≈ 1.05×P90. Overrides
+    `--cylinder-local-median`. Each phase logs the per-wrap `r_med`, `r_p90`, `s`, `w` and final `R`.
 - `--work`: holds the per-level `ready_*`/moulded PLYs and (with `--anim`) the continuous inflate+mould video.
 - `--anim`: render the continuous inflate→mould trajectory video into `--work`.
 - `--workers`: parallel extraction carves (default = #levels; each carve is RAM-heavy → CAP for many levels).

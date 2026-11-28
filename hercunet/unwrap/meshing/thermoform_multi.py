@@ -147,7 +147,8 @@ def multi_mould(mould_in, out, *, anim=None, capture_every=0, keep_traj=None, de
 
 def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_traj=None, device="cuda",
                         voxel_um=8.64, inter_max_um=1000.0, local_radius_pow=0.0, local_radius_cap=8.0,
-                        cylinder_from_local_median=False, inflate_overrides=None, log=_log):
+                        cylinder_from_local_median=False, cylinder_blend=True, cylinder_blend_s0=0.45,
+                        cylinder_blend_s1=0.70, cylinder_blend_g=1.0, inflate_overrides=None, log=_log):
     """ONE continuous co-inflation -> co-mould of the preprocessed nested wraps (new concentric P90 cylinders, axis
     LOCKED across both phases), captured in a shared world frame and rendered as a SINGLE continuous video. Each
     phase keeps its exact settled standalone recipe (INFLATE_DEFAULTS / MOULD_DEFAULTS); only the cylinder radii +
@@ -160,17 +161,21 @@ def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_tra
     return run_multi_inflate_mould(meshes, out=out, anim=anim, capture_every=capture_every, keep_traj=keep_traj,
                                    device=device, voxel_um=voxel_um, inter_max_um=inter_max_um,
                                    local_radius_pow=local_radius_pow, local_radius_cap=local_radius_cap,
-                                   cylinder_from_local_median=cylinder_from_local_median, log=log,
+                                   cylinder_from_local_median=cylinder_from_local_median,
+                                   cylinder_blend=cylinder_blend, cylinder_blend_s0=cylinder_blend_s0,
+                                   cylinder_blend_s1=cylinder_blend_s1, cylinder_blend_g=cylinder_blend_g, log=log,
                                    inflate_kw=inflate_kw, mould_kw=mould_kw,
                                    inflate_steps=INFLATE_DEFAULTS["steps"], inflate_ramp=INFLATE_DEFAULTS["ramp"],
                                    mould_steps=MOULD_DEFAULTS["steps"], mould_ramp=MOULD_DEFAULTS["ramp"])
 
 
-def multi_pipeline(npz, levels, work, out, *, spiral=None, cw=False, workers=None, target_faces=300000,
+def multi_pipeline(npz, levels, work, out, *, spiral=None, cw=True, workers=None, target_faces=300000,
                    carve_eps=30.0, skip_mesh=False, anim=False, capture_every=25,
                    coord_space="PHerc1447/20250521151220@L0", jump_factor=8.0, device="cuda",
                    name=None, inflate_overrides=None, inpaint=True, voxel_um=None, inter_max_um=1000.0,
-                   local_radius_pow=0.0, local_radius_cap=8.0, cylinder_from_local_median=False, log=_log):
+                   local_radius_pow=0.0, local_radius_cap=8.0, cylinder_from_local_median=False,
+                   cylinder_blend=True, cylinder_blend_s0=0.45, cylinder_blend_s1=0.70, cylinder_blend_g=1.0,
+                   log=_log):
     """FULL multi-balloon thermoforming pipeline: field .npz -> extract+preprocess N winding levels -> co-inflate
     then co-mould all wraps together (ONE continuous run + video) -> read-off to VC3D tifxyz. With ``spiral`` (float
     windings per level-set) it interpolates ONE whole-scroll spiral across the wraps; without it, one cylinder
@@ -189,6 +194,8 @@ def multi_pipeline(npz, levels, work, out, *, spiral=None, cw=False, workers=Non
                         capture_every=capture_every, device=device, voxel_um=voxel_um, inter_max_um=inter_max_um,
                         local_radius_pow=local_radius_pow, local_radius_cap=local_radius_cap,
                         cylinder_from_local_median=cylinder_from_local_median,
+                        cylinder_blend=cylinder_blend, cylinder_blend_s0=cylinder_blend_s0,
+                        cylinder_blend_s1=cylinder_blend_s1, cylinder_blend_g=cylinder_blend_g,
                         inflate_overrides=inflate_overrides, log=log)
     moulded = [f"{mould_base}_m{i}.ply" for i in range(len(levels))]    # written by run_multi_inflate_mould
     orig = [r for r, _ in ready]; capv = [c for _, c in ready]
@@ -235,7 +242,14 @@ def main():
     ap.add_argument("--spiral", type=float, default=None,
                     help="with --inflate-mould: after the mould, read off ONE whole-scroll spiral tifxyz "
                          "(windings per level-set, float, e.g. 2.0) -> full field->spiral pipeline")
-    ap.add_argument("--cw", action="store_true", help="spiral clockwise (default CCW)")
+    ap.add_argument("--ccw", action="store_true", help="spiral counter-clockwise (default clockwise, the real scroll sense)")
+    ap.add_argument("--cylinder-local-median", action="store_true", dest="cylinder_from_local_median",
+                    help="force PURE median-local cylinder sizing (overrides the default blend)")
+    ap.add_argument("--no-cylinder-blend", action="store_false", dest="cylinder_blend",
+                    help="disable the default solidity blend -> plain P90 envelope cylinders")
+    ap.add_argument("--cylinder-blend-s0", type=float, default=0.45, dest="cylinder_blend_s0")
+    ap.add_argument("--cylinder-blend-s1", type=float, default=0.70, dest="cylinder_blend_s1")
+    ap.add_argument("--cylinder-blend-g", type=float, default=1.0, dest="cylinder_blend_g")
     ap.add_argument("--no-inpaint", dest="inpaint", action="store_false",
                     help="skip the read-off hole in-paint (the cleaned <name> segment is still written)")
     # CO-MOULD mode: mould pre-inflated per-mesh wraps onto concentric cylinders (skips extraction + inflation)
@@ -269,10 +283,13 @@ def main():
         return
 
     if a.inflate_mould:                                            # full pipeline (also exposed as `hercunwrap thermoform`)
-        multi_pipeline(a.npz, levels, a.work, a.out or a.work, spiral=a.spiral, cw=a.cw, workers=a.workers,
+        multi_pipeline(a.npz, levels, a.work, a.out or a.work, spiral=a.spiral, cw=not a.ccw, workers=a.workers,
                        target_faces=a.target_faces, carve_eps=a.carve_eps, skip_mesh=a.skip_mesh,
                        anim=bool(a.anim), capture_every=a.capture_every, device=a.device,
                        inpaint=a.inpaint, voxel_um=a.voxel_um, inter_max_um=a.inter_max_um,
+                       cylinder_from_local_median=a.cylinder_from_local_median, cylinder_blend=a.cylinder_blend,
+                       cylinder_blend_s0=a.cylinder_blend_s0, cylinder_blend_s1=a.cylinder_blend_s1,
+                       cylinder_blend_g=a.cylinder_blend_g,
                        inflate_overrides=dict(pressure=a.pressure, inter_frac=a.inter_frac,
                                               inter_compliance=a.inter_compliance,
                                               inter_tension_compliance=a.inter_tension_compliance))

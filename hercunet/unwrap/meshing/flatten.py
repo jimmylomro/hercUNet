@@ -551,7 +551,7 @@ class SpiralGrid:
         return out
 
 
-def build_spiral_grid(moulded_Vs, orig_Vs, Fs, n_origs, loops, *, cw=False, target_cells=None,
+def build_spiral_grid(moulded_Vs, orig_Vs, Fs, n_origs, loops, *, cw=True, target_cells=None,
                       hole_factor=8.0, clean_method="robust", radial_k=4.0, stretch_ratio=8.0,
                       contamination=0.02, clean_seed=0, voxel_um=8.64, log=print):
     """Build the shared whole-scroll spiral ``SpiralGrid`` -- the ONE place the spiral grid
@@ -598,7 +598,7 @@ def build_spiral_grid(moulded_Vs, orig_Vs, Fs, n_origs, loops, *, cw=False, targ
     Th = np.interp(u, arc, Tf)
     zs = zlo + (np.arange(H) + 0.5) / H * zrange
     gg = np.clip((Th / loops).astype(int), 0, N - 2); tt = Th / loops - gg
-    sgn = -1.0 if cw else 1.0                                    # default CCW; cw flips the winding sense
+    sgn = -1.0 if cw else 1.0                                    # default CW (real scroll sense); cw=False (--ccw) flips it
     ang = np.mod(sgn * 2 * np.pi * Th + np.pi, 2 * np.pi) - np.pi
     blocks = []; valid = np.zeros((H, W), bool)                  # per-gap provenance (vtx+bary+ok)
     for gap in range(N - 1):
@@ -623,7 +623,7 @@ def build_spiral_grid(moulded_Vs, orig_Vs, Fs, n_origs, loops, *, cw=False, targ
 
 
 def read_off_spiral(moulded_Vs, orig_Vs, Fs, n_origs, loops, out_dir, name, *, coord_space,
-                    cw=False, target_cells=None, jump_factor=8.0, clean_method="robust",
+                    cw=True, target_cells=None, jump_factor=8.0, clean_method="robust",
                     radial_k=4.0, stretch_ratio=8.0, contamination=0.02, clean_seed=0, voxel_um=8.64,
                     inpaint=True, inpaint_iters=64, log=print):
     """ONE whole-scroll spiral tifxyz across N concentric mould cylinders (radial order inner->
@@ -640,7 +640,7 @@ def read_off_spiral(moulded_Vs, orig_Vs, Fs, n_origs, loops, out_dir, name, *, c
                           inpaint=inpaint, inpaint_iters=inpaint_iters, log=log)
 
 
-def read_off_from_plys(mould_plys, orig_plys, capvert_npys, out_dir, name=None, *, spiral=None, cw=False,
+def read_off_from_plys(mould_plys, orig_plys, capvert_npys, out_dir, name=None, *, spiral=None, cw=True,
                        coord_space="PHerc1447/20250521151220@L0", target_cells=None, jump_factor=8.0,
                        clean_method="robust", radial_k=4.0, stretch_ratio=8.0,
                        contamination=0.02, clean_seed=0, voxel_um=8.64, inpaint=True, inpaint_iters=64, log=print):
@@ -696,7 +696,7 @@ def main(argv=None):
     ap.add_argument("--name", default=None, help="segment name (required with --spiral; per-mesh uses the PLY basename)")
     ap.add_argument("--spiral", type=float, default=None,
                     help="windings per level-set (float). Given -> ONE whole-scroll spiral; absent -> per-mesh cylinders")
-    ap.add_argument("--cw", action="store_true", help="spiral CLOCKWISE (default is counter-clockwise)")
+    ap.add_argument("--ccw", action="store_true", help="spiral COUNTER-CLOCKWISE (default is clockwise, the real scroll sense)")
     ap.add_argument("--coord-space", default="PHerc1447/20250521151220@L0")
     ap.add_argument("--target-cells", type=int, default=None)
     ap.add_argument("--jump-factor", type=float, default=8.0, help="grid tear mask (0 = off)")
@@ -722,7 +722,7 @@ def main(argv=None):
         ap.error("--mould, --orig, --capverts and --out-dir are required (or use --inpaint-segment)")
     if not (len(a.mould) == len(a.orig) == len(a.capverts)):
         ap.error(f"--mould/--orig/--capverts count mismatch ({len(a.mould)}/{len(a.orig)}/{len(a.capverts)})")
-    read_off_from_plys(a.mould, a.orig, a.capverts, a.out_dir, a.name, spiral=a.spiral, cw=a.cw,
+    read_off_from_plys(a.mould, a.orig, a.capverts, a.out_dir, a.name, spiral=a.spiral, cw=not a.ccw,
                        coord_space=a.coord_space, target_cells=a.target_cells, jump_factor=a.jump_factor,
                        clean_method=a.clean_method, radial_k=a.radial_k, stretch_ratio=a.stretch_ratio,
                        contamination=a.contamination, clean_seed=a.clean_seed,

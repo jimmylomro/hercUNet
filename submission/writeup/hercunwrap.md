@@ -302,11 +302,37 @@ bottom**: where a wrap's hole-dense bottom would run away on its own, the wraps 
 
 **Co-moulding onto concentric cylinders.** The mould geometry collapses to **one shared axis + centre + a
 per-wrap radius**. The axis and centre are fit **once** (PCA on the pooled sheet vertices) and **locked across
-both inflation and the mould**, so the stack never re-orients between phases. Each wrap's radius is a **radial
-percentile** (the 90th percentile of its vertices' distance from the shared axis) with a strictly-increasing
-floor (`R_m = max(R_m, R_{m-1} + min_gap)`), so the cylinders are **concentric and nested by construction**, and
-a percentile **ignores a bolted runaway vertex for free** (no area/length term to corrupt). The balloon→plastic
-conform of §II.5 then draws **every wrap onto its own cylinder at once**. Crucially, inflation and moulding run
+both inflation and the mould**, so the stack never re-orients between phases. The baseline per-wrap radius is a
+**radial percentile** (the 90th percentile of its vertices' distance from the shared axis) with a
+strictly-increasing floor (`R_m = max(R_m, R_{m-1} + min_gap)`), so the cylinders are **concentric and nested by
+construction**, and a percentile **ignores a bolted runaway vertex for free** (no area/length term to corrupt).
+
+**Radius for a stack spanning thin and fat wraps (the near-umbilicus refinement).** The P90 radius assumes the
+wrap's membrane can be stretched out to its outer envelope. For the **fat mid/outer wraps this holds** — their
+membrane is under real tension and reaches the P90 wall. But a **thin near-umbilicus wrap** is a small, crumpled
+tube whose membrane is barely tensioned (Laplace `T = P·R` is tiny for small `R`), and its P90 is inflated by
+fold-tips, not solid sheet; asked to stretch out to that fold-tip wall it cannot, and it under-fills badly
+(≈0.2 of the wall vs ≈0.9 for a fat wrap). The fix is to size each cylinder from a **robust estimate of the
+wrap's own solid tube radius** rather than its outer envelope. We measure two radii per wrap: the P90 envelope
+`r_p90` (above) and the **median LOCAL tube radius** `r_med` — the wrap is sliced along *its own* PCA axis, a
+smoothed per-slice centroid gives a local centreline, and `r_med` is the median perpendicular distance to it
+(robust to a wrap being bent or off the shared axis, where a shared-axis radius would read a bent thin loop as
+large). Sizing purely from `r_med` rescues the thin wraps (they get a *reachable* wall and fill to ≈0.85), but
+on a fat wrap `r_med` sits *inside* the inflated bulk, so capping to it would **compress** the membrane — and
+because the mould loosens the edges to creep plastically (§II.5), a membrane pushed below its rest size has no
+compression stiffness and buckles into high-frequency wrinkles instead of shrinking cleanly. The production
+choice is therefore a **solidity-keyed blend** of the two. Let `s = r_med / r_p90` be the wrap's **fold-solidity**
+— the fraction of the envelope that is solid tube rather than fold-tip air (small for a crumpled thin wrap, → 1
+for a round fat one). With a smoothstep weight `w = smoothstep((s − s0)/(s1 − s0))`, the radius is
+`R = r_med + w·(g·r_p90 − r_med)`: thin wraps (`w → 0`) sit on their reachable median wall, fat wraps (`w → 1`)
+sit on `g·r_p90` — at or just above the inflated bulk, so no wrap is ever compressed below its own size. The
+transition is sharp enough (defaults `s0 = 0.45`, `s1 = 0.70`, `g = 1.05`) that the innermost wraps stay at the
+median while everything from the mid-scroll out sits on (a hair above) its P90 envelope — the same fill the fat
+wraps always reached, now without stretching the thin ones to an unreachable wall. The strictly-increasing
+min-gap floor still applies, so the blended cylinders remain concentric and nested.
+
+The balloon→plastic conform of §II.5 then draws **every wrap onto its own cylinder at once**. Crucially,
+inflation and moulding run
 as **one continuous pass in a shared world frame** — one solver pair, one camera, one video — not two stitched
 runs (which each PCA'd their own axis and flipped the mould upside-down relative to the inflation). **This single
 continuous co-inflate → co-mould is the method's strongest part, and it is what feeds the whole-scroll spiral
@@ -318,13 +344,6 @@ concentric cylinders (inter-wrap gaps ≈0.3 mm, uniform) while every wrap holds
 diffeomorphism** (≈97–98% of edges within 1.5× stretch, the small tail at the inherent sliver defects), the
 **finer bends inflate** (area-weighted mass) and the **prominent hairpin folds unbend** (≈25% axial
 elongation), and the whole stack reads off into **one whole-scroll spiral lattice** (§II.5).
-
-![A real PHerc 1447 wrap at the start of inflation — the carved, decimated, capped genus-0 sheet, still bent and
-folded (two viewpoints; colour = edge stretch, grey = throwaway caps).](../images/inflate-start.jpg)
-
-![The same wrap late in the inflation — pressure has rounded the cross-sections, end-pull and self-contact have
-opened the folds, and the wrap has unbent and elongated along its axis while remaining a diffeomorphism in the
-bulk.](../images/inflate-end.jpg)
 
 **Known limitations.** A handful of residual handles left by carving; the inherent sliver defects (≈0.1–2% of
 edges) that would otherwise appear as a few bad lattice cells; a late **necking** tendency from axial tension
@@ -345,7 +364,8 @@ remaining polish is a hole in-fill, §II.5.2):
    diffeomorphism — the co-inflation of §II.3–II.4. This phase need not produce perfect cylinders; it need only
    reach a clean, injective state the mould can finish.
 2. **Conform (thermoform onto the cylinders).** Draw every wrap of the stack onto its own **concentric** cylinder
-   at once — the shared **locked axis** and the strictly-increasing per-wrap **radial-percentile** radii of §II.4.
+   at once — the shared **locked axis** and the strictly-increasing per-wrap radii of §II.4 (the P90 envelope, or
+   the solidity-keyed median↔P90 blend for a stack that spans thin near-umbilicus and fat outer wraps).
    (The single-wrap intuition for the radius is **area-matching**, `R ≈ A_sheet / 2πL`: a cylinder larger than the
    sheet's own area can wrap just tears a fixed-area sheet; the percentile fit sits at the outer envelope and is
    immune to runaway vertices.) Each cylinder is capped into a capsule at the ends. The key is a
@@ -442,7 +462,8 @@ per wrap: **handle removal** to genus 0 (carve the self-contact necks) + **topol
 **close holes** (per-hole caps) → **co-inflation** of the nested stack in **one shared frame** (per-wrap
 area-weighted pressure and mass, soft fan caps, distributed axial stretch, warmed-up self-contact, strain-limited,
 run to the axial-extent peak; neighbours coupled by **asymmetric inter-mesh springs**) → **co-mould** onto
-**concentric cylinders** (one shared **locked axis**; strictly-increasing radial-percentile radii), one continuous
+**concentric cylinders** (one shared **locked axis**; strictly-increasing radii — P90 envelope, or the
+solidity-keyed median↔P90 blend for mixed thin/fat stacks), one continuous
 run → **whole-scroll spiral read-off** (parametric blend across the concentric cylinders; a per-wrap cylinder
 unroll is the special case; hole/seam-respecting barycentric back-map by vertex identity) → **read-off cleanup**
 (drop off-wall nodes + fold-bridging faces + torn/flipped cells) → **in-paint** the interior holes → one
