@@ -62,6 +62,15 @@ winding field .npz
   (mm/µm) readout and the mould inter-sheet min-gap. **Absent → it assumes 8.64 µm** (our PHerc1447 / 0175A L0).
   *This is the one value you must get right for a field from a non-8.64 µm scan.*
 
+> **⚠️ `theta` must INCREASE outward from the umbilicus.** The whole pipeline assumes `θ` grows monotonically from
+> the scroll core to the outside — the umbilicus is the field's **minimum**, and each successive wrap outward is a
+> **higher** `θ`. This sign convention fixes two things: the sheet **orientation** (marching-cubes normals are
+> flipped to point **up-field**, along `∇θ`, i.e. outward) and the **inner→outer nesting** of the concentric
+> co-mould cylinders (`--levels` are read low→high = inner→outer, radii strictly increasing). A field that
+> *decreases* outward, or whose sign is flipped, mis-orients every sheet and inverts the nesting — **negate it
+> before import** (`theta = −phi / sheet_step`). `import-field` does **not** check this, so prove it on the
+> [`vc3d-zarr` overlay](#inspecting-a-field-in-vc3d): θ should ramp **up** from the empty bore outward.
+
 ### Two numbers fully specify a field's coordinates
 
 Everything the importer does reduces to two physical quantities:
@@ -222,7 +231,7 @@ resized to the field grid and z is scaled by the physical voxel ratio.
 pipenv run hercunwrap import-field  field.zarr  limegs.npz  --l0-voxel-um 2.4
 pipenv run hercunwrap mask          limegs.npz  <paris4-CT.zarr>  --no-axial-crop  --out limegs_masked.npz
 pipenv run hercunwrap thermoform    limegs_masked.npz \
-  --levels 0:1:9  --spiral 1.0  --cylinder-blend  --work ./work --out ./seg \
+  --levels 0:1:9  --spiral 1.0  --work ./work --out ./seg \
   --coord-space "PHercParis4/20260411134726@L0"
 ```
 
@@ -230,10 +239,10 @@ pipenv run hercunwrap thermoform    limegs_masked.npz \
 `--spiral` note under **`hercunwrap thermoform`** in §A. Pick the `0:1:9` band anywhere inside his θ range
 `[−137, +34]`.)
 
-(`--cylinder-blend` sizes each wrap's mould cylinder by its fold-solidity — thin near-umbilicus wraps get a
-reachable median-tube wall, fat outer wraps sit on their P90 envelope — so a band that spans both inflates
-uniformly. Omit it for the plain P90 default; see the cylinder-sizing bullet under **`hercunwrap thermoform`**.
-The spiral reads **clockwise** by default, the real scroll sense; add `--ccw` to flip it.)
+(The cylinders are sized by the **default solidity blend** — thin near-umbilicus wraps get a reachable median-tube
+wall, fat outer wraps sit on their P90 envelope — so a band spanning both inflates uniformly; add `--no-cylinder-blend`
+for the plain-P90 old behaviour, see the cylinder-sizing bullet under **`hercunwrap thermoform`**. The spiral reads
+**clockwise** by default, the real scroll sense; add `--ccw` to flip it.)
 
 (`--no-axial-crop` because the open-data Paris 4 volume is a `…-masked.zarr` with the holder already removed — see
 the warning above.) To eyeball the masked field as a volume overlay first, encode it with
@@ -336,22 +345,24 @@ store — pass a distinct `--name` per run, or re-ingesting a run with the same 
 - `--spiral W`: windings per **adjacent level-set gap** → ONE whole-scroll spiral; omit → one cylinder per level.
   For an `import-field` npz this is just the **`--levels` step** (the example's `2.2` is for our own field). See
   the ⚠️ note. `--ccw` flips the winding sense (default is **clockwise**, the real scroll sense).
-- **Cylinder sizing (how the per-wrap mould/support radii are chosen)** — three modes, all keeping the
-  strictly-increasing min-gap for the concentric diffeomorphism:
-  - *default (P90):* each wrap's radius is the **90th percentile** of its vertices' distance from the shared axis —
-    the outer envelope. Fine when all wraps are comparably fat, but a **thin near-umbilicus wrap** can't stretch its
-    under-tensioned membrane out to that fold-tip-inflated wall, so it under-fills (≈0.2 fill).
-  - `--cylinder-local-median`: size from each wrap's **median LOCAL tube radius** (per-slice centreline — the real
-    tube, robust to off-axis/bent wraps). This rescues the thin wraps (they get a *reachable* wall), but on a fat
-    wrap the median sits inside the inflated bulk, so capping to it can **compress** the membrane (post-plastic-reset
-    it buckles into high-frequency wrinkles rather than shrinking cleanly).
-  - `--cylinder-blend` **(recommended for a stack spanning thin AND fat wraps):** a **solidity-keyed blend** of the
-    two. `s = r_med / r_p90` is the wrap's fold-solidity (what fraction of the P90 envelope is solid tube vs fold-tip
-    air); with `w = smoothstep((s − s0)/(s1 − s0))`, the radius is `R = r_med + w·(g·r_p90 − r_med)`. Thin crumpled
-    wraps (small `s`) get their reachable median wall; fat round wraps (`s → 1`) get `g·P90` — at or just above the
-    inflated bulk, so **no compression**. Tunables `--cylinder-blend-s0 0.45 --cylinder-blend-s1 0.70
-    --cylinder-blend-g 1.05` (defaults) make inner ≈ median and mid/outer ≈ 1.05×P90. Overrides
-    `--cylinder-local-median`. Each phase logs the per-wrap `r_med`, `r_p90`, `s`, `w` and final `R`.
+- **Cylinder sizing (how the per-wrap mould/support radii are chosen)** — all modes keep the strictly-increasing
+  min-gap for the concentric diffeomorphism:
+  - **default — the solidity blend:** each wrap is sized between its **median LOCAL tube radius** `r_med` (per-slice
+    centreline — the real tube, robust to off-axis/bent wraps) and its **P90 shared-axis envelope** `r_p90`, keyed to
+    the wrap's **fold-solidity** `s = r_med / r_p90` (what fraction of the P90 envelope is solid tube vs fold-tip
+    air). With `w = smoothstep((s − s0)/(s1 − s0))`, the radius is `R = r_med + w·(g·r_p90 − r_med)`: a thin crumpled
+    near-umbilicus wrap (small `s`) gets its **reachable median wall** (so it actually fills, instead of under-filling
+    against an unreachable fold-tip wall), while a fat round wrap (`s → 1`) gets `g·r_p90` — at or above the inflated
+    bulk, so it is **never compressed** (a wall inside the bulk buckles the plasticised membrane into wrinkles).
+    Tunables `--cylinder-blend-s0 0.45 --cylinder-blend-s1 0.70 --cylinder-blend-g 1.0` (defaults): the sharp
+    smoothstep keeps inner ≈ median while mid/outer sit **exactly on their P90 envelope** (`g = 1.0`; raise `g` for an
+    outer margin). Each phase logs the per-wrap `r_med`, `r_p90`, `s`, `w` and final `R`.
+  - `--no-cylinder-blend`: the **old default** — size every cylinder from the plain P90 envelope. Fine when all wraps
+    are comparably fat, but a thin near-umbilicus wrap can't stretch its under-tensioned membrane to that
+    fold-tip-inflated wall and under-fills (≈0.2 fill).
+  - `--cylinder-local-median`: force **pure** median-local sizing on *every* wrap (overrides the blend). Rescues the
+    thin wraps like the blend does, but puts fat wraps on their median too — inside their bulk — which can compress
+    them into wrinkles. Rarely what you want; the blend already handles the thin wraps.
 - `--work`: holds the per-level `ready_*`/moulded PLYs and (with `--anim`) the continuous inflate+mould video.
 - `--anim`: render the continuous inflate→mould trajectory video into `--work`.
 - `--workers`: parallel extraction carves (default = #levels; each carve is RAM-heavy → CAP for many levels).

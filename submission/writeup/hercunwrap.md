@@ -302,10 +302,12 @@ bottom**: where a wrap's hole-dense bottom would run away on its own, the wraps 
 
 **Co-moulding onto concentric cylinders.** The mould geometry collapses to **one shared axis + centre + a
 per-wrap radius**. The axis and centre are fit **once** (PCA on the pooled sheet vertices) and **locked across
-both inflation and the mould**, so the stack never re-orients between phases. The baseline per-wrap radius is a
+both inflation and the mould**, so the stack never re-orients between phases. The simplest per-wrap radius is a
 **radial percentile** (the 90th percentile of its vertices' distance from the shared axis) with a
 strictly-increasing floor (`R_m = max(R_m, R_{m-1} + min_gap)`), so the cylinders are **concentric and nested by
 construction**, and a percentile **ignores a bolted runaway vertex for free** (no area/length term to corrupt).
+This P90 radius is the fallback mode; the **default** is the solidity blend next, which reduces to exactly this
+for a stack of uniformly fat wraps.
 
 **Radius for a stack spanning thin and fat wraps (the near-umbilicus refinement).** The P90 radius assumes the
 wrap's membrane can be stretched out to its outer envelope. For the **fat mid/outer wraps this holds** — their
@@ -320,15 +322,17 @@ smoothed per-slice centroid gives a local centreline, and `r_med` is the median 
 large). Sizing purely from `r_med` rescues the thin wraps (they get a *reachable* wall and fill to ≈0.85), but
 on a fat wrap `r_med` sits *inside* the inflated bulk, so capping to it would **compress** the membrane — and
 because the mould loosens the edges to creep plastically (§II.5), a membrane pushed below its rest size has no
-compression stiffness and buckles into high-frequency wrinkles instead of shrinking cleanly. The production
-choice is therefore a **solidity-keyed blend** of the two. Let `s = r_med / r_p90` be the wrap's **fold-solidity**
-— the fraction of the envelope that is solid tube rather than fold-tip air (small for a crumpled thin wrap, → 1
-for a round fat one). With a smoothstep weight `w = smoothstep((s − s0)/(s1 − s0))`, the radius is
+compression stiffness and buckles into high-frequency wrinkles instead of shrinking cleanly. The **default** is
+therefore a **solidity-keyed blend** of the two. Let `s = r_med / r_p90` be the wrap's **fold-solidity** — the
+fraction of the envelope that is solid tube rather than fold-tip air (small for a crumpled thin wrap, → 1 for a
+round fat one). With a smoothstep weight `w = smoothstep((s − s0)/(s1 − s0))`, the radius is
 `R = r_med + w·(g·r_p90 − r_med)`: thin wraps (`w → 0`) sit on their reachable median wall, fat wraps (`w → 1`)
-sit on `g·r_p90` — at or just above the inflated bulk, so no wrap is ever compressed below its own size. The
-transition is sharp enough (defaults `s0 = 0.45`, `s1 = 0.70`, `g = 1.05`) that the innermost wraps stay at the
-median while everything from the mid-scroll out sits on (a hair above) its P90 envelope — the same fill the fat
-wraps always reached, now without stretching the thin ones to an unreachable wall. The strictly-increasing
+sit on `g·r_p90`, so no wrap is ever compressed below its own size. The transition is sharp enough (defaults
+`s0 = 0.45`, `s1 = 0.70`, `g = 1.0`) that the innermost wraps stay at the median while everything from the
+mid-scroll out sits **exactly on its P90 envelope** — the same wall, and the same fill, the fat wraps always
+reached under the plain percentile, now without stretching the thin ones to an unreachable one (raising `g`
+above 1 would instead seat the fat wraps a fixed margin *outside* P90). With `g = 1.0` a uniformly fat stack is
+sized identically to the plain-percentile fallback, so the blend is a strict superset. The strictly-increasing
 min-gap floor still applies, so the blended cylinders remain concentric and nested.
 
 The balloon→plastic conform of §II.5 then draws **every wrap onto its own cylinder at once**. Crucially,
