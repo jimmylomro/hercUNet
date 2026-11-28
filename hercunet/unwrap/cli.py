@@ -94,7 +94,10 @@ def _unwrap_thermoform(args):
                    workers=args.workers, target_faces=args.target_faces, carve_eps=args.carve_eps,
                    skip_mesh=args.skip_mesh, anim=args.anim, coord_space=args.coord_space,
                    jump_factor=args.jump_factor, device=args.device, name=args.name, voxel_um=args.voxel_um,
-                   inter_max_um=args.inter_max_um)
+                   inter_max_um=args.inter_max_um,
+                   local_radius_pow=args.local_radius_pow, local_radius_cap=args.local_radius_cap,
+                   cylinder_from_local_median=args.cylinder_from_local_median,
+                   inflate_overrides=(dict(pressure=args.pressure) if args.pressure is not None else None))
 
 
 # ------------------------------------------------------------------------------------ registrars --
@@ -270,6 +273,20 @@ def _add_unwrap_thermoform(sub):
                    help="drop a co-inflation inter-mesh spring when the nearest neighbour molecule is farther than "
                         "this (um; default 1000 = 1mm) -- so a wrap with a LOCALLY ABSENT neighbour (incomplete/"
                         "patchy field) is not tethered to a distant molecule of it. 0 = off (old behaviour).")
+    p.add_argument("--pressure", type=float, default=None,
+                   help="override co-inflation pressure (default 0.5); raise for a harsher overall inflation")
+    p.add_argument("--local-radius-pow", type=float, default=0.0, dest="local_radius_pow",
+                   help="THIN-MEMBRANE RELAX: loosen each sheet edge by (r_ref/r_local)^pow, where r_local is the "
+                        "LOCAL tube radius (per-slice centreline, robust to off-axis wraps) and r_ref the wrap's P90 "
+                        "local radius. Fat parts stay at base; thin cross-sections get up to --local-radius-cap x "
+                        "looser so they expand to the wall. Both phases. 0 = off (default); 1-2 typical.")
+    p.add_argument("--local-radius-cap", type=float, default=8.0, dest="local_radius_cap",
+                   help="max loosening factor for --local-radius-pow (default 8)")
+    p.add_argument("--cylinder-local-median", action="store_true", dest="cylinder_from_local_median",
+                   help="size the support + mould cylinders from each wrap's MEDIAN LOCAL tube radius (per-slice "
+                        "centreline, the real tube) instead of the P90 of shared-axis radial (fold-tip-inflated). "
+                        "Keeps the strictly-increasing min-gap for the concentric diffeomorphism + logs a monotonicity "
+                        "check. Default off (P90).")
     p.add_argument("--device", default="cuda", help="cuda | cpu")
     _add_threads(p)
     p.set_defaults(func=_unwrap_thermoform)

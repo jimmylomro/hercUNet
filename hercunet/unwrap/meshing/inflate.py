@@ -201,7 +201,8 @@ def close_holes(V, F, log=_log):
 # ---------------------------------------------------------------- the GPU simulation ---
 class Inflator:
     def __init__(self, V, F, device="cuda",
-                 pressure=0.02, edge_compliance=1e-5, edge_compliance_power=0.0, plastic=0.0, damping=0.985,
+                 pressure=0.02, edge_compliance=1e-5, edge_compliance_power=0.0,
+                 local_radius_pow=0.0, local_radius_cap=8.0, plastic=0.0, damping=0.985,
                  dt=0.02, substeps=1, iters=24, sor=1.0, n_orig=None,
                  cap_compliance=None, cap_planar=False, cap_rigid=False, cap_pressure=1.0, end_pull=0.0,
                  axial_stretch=0.0,
@@ -291,6 +292,10 @@ class Inflator:
         self.cap_compliance = cap_compliance
         self.edge_compliance_power = float(edge_compliance_power)
         self._set_edge_compliance(float(edge_compliance))        # fills self.alpha_e (rebuilt at stage 2 if looser)
+        self.local_radius_pow = float(local_radius_pow)
+        self.local_radius_cap = float(local_radius_cap)
+        if self.local_radius_pow != 0.0:
+            self._apply_local_radius_compliance(self.local_radius_pow, self.local_radius_cap)
         # cap treatments (the fill is now a SUBDIVIDED disk, no single apex -> no coning singularity).
         #   cap_rigid : snap each cap (one connected fill component + its rim) to a best-fit SIMILARITY of
         #               its rest shape each step -- a rigid flat disk free to translate, rotate AND grow.
@@ -487,6 +492,46 @@ class Inflator:
         f.index_add_(0, a, fc)
         f.index_add_(0, b, -fc)
         return f
+
+    def _local_tube_radius(self, nbins=60, smooth=5):
+        """Per-vertex LOCAL tube radius: slice sheet verts along the PCA axis, take each slice's centroid as the
+        LOCAL centre (smoothed along the axis), then the perpendicular distance to that local centre. Robust to the
+        tube being offset/bent from a single global axis -- a genuinely thin loop sitting off-axis reads thin, not
+        large (the shared-axis radial gets that wrong)."""
+        sv = self.X0[:self.n_orig]
+        c = sv.mean(0)
+        _, _, Vt = torch.linalg.svd(sv - c, full_matrices=False)
+        a = Vt[0]; a = a / a.norm().clamp_min(1e-12)
+        s = (self.X0 - c) @ a
+        lo = torch.quantile(s[:self.n_orig], 0.005); hi = torch.quantile(s[:self.n_orig], 0.995)
+        edges = torch.linspace(float(lo), float(hi), nbins + 1, device=self.dev)
+        bi = torch.clamp(torch.bucketize(s, edges) - 1, 0, nbins - 1)      # per-vertex slice index (all verts)
+        bis = bi[:self.n_orig]
+        cen = torch.zeros(nbins, 3, device=self.dev); cnt = torch.zeros(nbins, device=self.dev)
+        cen.index_add_(0, bis, sv); cnt.index_add_(0, bis, torch.ones(self.n_orig, device=self.dev))
+        cen = cen / cnt.clamp_min(1.0)[:, None]
+        cen[cnt < 1] = c                                                   # empty slices -> global centre
+        if smooth > 0:                                                     # smooth the centreline along the axis
+            pad = torch.cat([cen[:1].repeat(smooth, 1), cen, cen[-1:].repeat(smooth, 1)], 0)
+            ker = torch.ones(1, 1, 2 * smooth + 1, device=self.dev) / (2 * smooth + 1)
+            cen = torch.cat([torch.conv1d(pad[:, d].view(1, 1, -1), ker).view(-1, 1) for d in range(3)], 1)
+        rel = self.X0 - cen[bi]; sp = (rel * a).sum(1)
+        return (rel - sp[:, None] * a).norm(dim=1).clamp_min(1e-6)         # per-vertex local tube radius
+
+    def _apply_local_radius_compliance(self, pow, cap):
+        """Relax membrane compliance where the LOCAL tube radius is small so thin cross-sections can expand to the
+        wall. factor = clamp((r_ref/r_loc)^pow, 1, cap); r_ref = P90 local radius (the wrap's full thickness) -> fat
+        parts stay at base, thin parts up to `cap`x looser. Only ever looser (clamp min 1). Sheet edges only. A
+        uniform wrap (r_loc ~ r_ref everywhere) is ~unchanged."""
+        r_loc = self._local_tube_radius()
+        r_ref = torch.quantile(r_loc[:self.n_orig], 0.90).clamp_min(1e-6)
+        r_e = 0.5 * (r_loc[self.E[:, 0]] + r_loc[self.E[:, 1]])
+        sheet_e = ~self.cap_edge
+        fac = ((r_ref / r_e.clamp_min(1e-6)) ** float(pow)).clamp(1.0, float(cap))
+        self.alpha_e = torch.where(sheet_e, self.alpha_e * fac, self.alpha_e)
+        f = fac[sheet_e]
+        _log(f"local-radius relax pow={pow:g} cap={cap:g}: sheet compliance x[{float(f.min()):.2f}..{float(f.max()):.2f}] "
+             f"(median x{float(f.median()):.2f}; r_ref={float(r_ref):.4f})")
 
     def _set_edge_compliance(self, base):
         """(Re)build per-edge compliance (self.alpha_e). Sheet edges get ``base``; cap edges keep cap_compliance

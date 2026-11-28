@@ -140,7 +140,8 @@ class MultiInflator:
                  contact_start=1800, contact_ramp=600, cap_pressure=1.0, seed=0,
                  edge_compliance_power=0.0, mould=0.0, mould_scale=1.0, mould_wall=0.12,
                  mould_start=100, mould_ramp=100, mould_friction=0.0, plastic=0.0, axial_pressure_floor=1.0,
-                 radius_pct=0.90, min_gap_um=10.0, voxel_um=8.64, locked_axis_centre_world=None, log=_log):
+                 radius_pct=0.90, min_gap_um=10.0, voxel_um=8.64, local_radius_pow=0.0, local_radius_cap=8.0,
+                 cylinder_from_local_median=False, locked_axis_centre_world=None, log=_log):
         self.dev = torch.device(device if torch.cuda.is_available() else "cpu")
         self.log = log
         self.voxel_um = float(voxel_um)                           # L0 um per world voxel (8.64 = PHerc1447/0175A scans)
@@ -278,6 +279,7 @@ class MultiInflator:
         # quantile of the radial distance + a strictly-increasing min-gap safeguard. No area, no axial length L,
         # no capsule span -- robust to runaway verts by construction. -------------------------------------------
         self.radius_pct = float(radius_pct)
+        self.cylinder_from_local_median = bool(cylinder_from_local_median)   # size support+mould cyls from median local radius
         self.min_gap_n = (float(min_gap_um) * 1e-3) / (self.sim_scale * self.mm_per_vox)   # um floor -> normalised units
         if locked_axis_centre_world is not None:              # inherit the axis+centre fixed during inflation
             c_w, a_w = locked_axis_centre_world
@@ -289,6 +291,15 @@ class MultiInflator:
             self.mould_c0, self.mould_a0 = self._fit_axis_centre(self.X0)
         # ---- support/harness cylinders (NEW concentric fit) + axial-stretch axes ------------------------
         self._build_supports(Vn, mesh_v, sheet_v, n_orig, offs, support_cylinder, support_frac, support_slack, seed)
+        # ---- LOCAL-radius membrane relax: loosen each sheet edge where the wrap is locally THIN ----------
+        # Per-wrap LOCAL tube radius (per-slice centreline, robust to off-axis/bent wraps -- NOT the shared-axis
+        # radial). factor = clamp((r_ref/r_loc)^pow, 1, cap), r_ref = wrap's P90 local radius: fat parts stay at
+        # base, thin cross-sections up to `cap`x looser so they can expand to the wall. Both phases (own geometry);
+        # sheet-intra edges only; uniform wrap ~unchanged.
+        self.local_radius_pow = float(local_radius_pow)
+        self.local_radius_cap = float(local_radius_cap)
+        if self.local_radius_pow != 0.0:
+            self._apply_local_radius_compliance(self.local_radius_pow, self.local_radius_cap, log)
         # ---- diffeo watchdog ---------------------------------------------------------------------------
         a0, n0 = self._face_normals(self.X)
         self.nprev = n0
@@ -316,20 +327,79 @@ class MultiInflator:
         return c, a / torch.linalg.norm(a).clamp_min(1e-12)
 
     def _fit_radii(self, Xn):
-        """Per-wrap concentric radius about the LOCKED axis: R_self = radius_pct quantile of the radial distance
-        (L-free, area-free, robust to runaway verts), then a strictly-increasing safeguard
-        R_m = max(R_self_m, R_{m-1} + min_gap). Returns (R_by_mesh[M], R_self[M])."""
+        """Per-wrap concentric radius, then a strictly-increasing safeguard R_m = max(R_self_m, R_{m-1}+min_gap)
+        (needed for a proper multi-wrap diffeomorphism -- concentric, non-crossing). R_self is either the
+        radius_pct quantile of the SHARED-AXIS radial (default, P90) or, with cylinder_from_local_median, each
+        wrap's MEDIAN LOCAL tube radius (per-slice centreline -- the real tube, not fold-tip-inflated). Returns
+        (R_by_mesh[M], R_self[M])."""
         c, a = self.mould_c0, self.mould_a0
         R_self = torch.empty(self.M, device=self.dev)
-        for m in range(self.M):
-            rel = Xn[(self.mesh_v == m) & self.sheet_v] - c
-            s = rel @ a
-            r = torch.linalg.norm(rel - s[:, None] * a, dim=1)
-            R_self[m] = torch.quantile(r, self.radius_pct)
+        if self.cylinder_from_local_median:
+            r_loc = self._local_tube_radius(Xn)
+            for m in range(self.M):
+                R_self[m] = torch.median(r_loc[(self.mesh_v == m) & self.sheet_v]).clamp_min(1e-6)
+        else:
+            for m in range(self.M):
+                rel = Xn[(self.mesh_v == m) & self.sheet_v] - c
+                s = rel @ a
+                r = torch.linalg.norm(rel - s[:, None] * a, dim=1)
+                R_self[m] = torch.quantile(r, self.radius_pct)
         R = R_self.clone()
         for m in range(1, self.M):
             R[m] = torch.maximum(R_self[m], R[m - 1] + self.min_gap_n)
+        if self.cylinder_from_local_median and self.M > 1:                 # diffeo check: naturally increasing?
+            raw = R_self.detach().cpu().numpy(); mmm = self.sim_scale * self.mm_per_vox
+            nat = bool(np.all(np.diff(raw) > 0))
+            self.log(f"  cylinder R from MEDIAN local radius: raw={np.round(raw * mmm, 3)} mm -> "
+                     f"{'naturally increasing (diffeo OK)' if nat else 'NOT monotonic -> min-gap ENFORCED (check wraps)'}")
         return R, R_self
+
+    def _local_tube_radius(self, Xn, nbins=60, smooth=5):
+        """Per-vertex LOCAL tube radius on geometry Xn: for each wrap, slice along ITS OWN PCA axis, per-slice
+        centroid (smoothed) = local centreline, local radius = perpendicular distance to it. Robust to a wrap being
+        offset/bent from the shared axis -- a genuinely thin loop sitting off-axis reads thin, not large. Returns a
+        per-vertex tensor [Ntot] (cap verts filled too, from their mesh's centreline)."""
+        r_loc = torch.zeros(self.Ntot, device=self.dev)
+        for m in range(self.M):
+            vm = (self.mesh_v == m) & self.sheet_v; gm = (self.mesh_v == m)
+            sv = Xn[vm]; c = sv.mean(0)
+            _, _, Vt = torch.linalg.svd(sv - c, full_matrices=False)
+            a = Vt[0]; a = a / a.norm().clamp_min(1e-12)
+            ss = (sv - c) @ a
+            lo = torch.quantile(ss, 0.005); hi = torch.quantile(ss, 0.995)
+            edges = torch.linspace(float(lo), float(hi), nbins + 1, device=self.dev)
+            bis = torch.clamp(torch.bucketize(ss, edges) - 1, 0, nbins - 1)
+            cen = torch.zeros(nbins, 3, device=self.dev); cnt = torch.zeros(nbins, device=self.dev)
+            cen.index_add_(0, bis, sv); cnt.index_add_(0, bis, torch.ones(len(sv), device=self.dev))
+            cen = cen / cnt.clamp_min(1.0)[:, None]; cen[cnt < 1] = c
+            if smooth > 0:
+                pad = torch.cat([cen[:1].repeat(smooth, 1), cen, cen[-1:].repeat(smooth, 1)], 0)
+                ker = torch.ones(1, 1, 2 * smooth + 1, device=self.dev) / (2 * smooth + 1)
+                cen = torch.cat([torch.conv1d(pad[:, d].view(1, 1, -1), ker).view(-1, 1) for d in range(3)], 1)
+            Xm = Xn[gm]; sm = (Xm - c) @ a
+            bi = torch.clamp(torch.bucketize(sm, edges) - 1, 0, nbins - 1)
+            rel = Xm - cen[bi]; sp = (rel * a).sum(1)
+            r_loc[gm] = (rel - sp[:, None] * a).norm(dim=1).clamp_min(1e-6)
+        return r_loc
+
+    def _apply_local_radius_compliance(self, pow, cap, log):
+        """Per-WRAP LOCAL-radius membrane relax: factor = clamp((r_ref/r_loc)^pow, 1, cap), r_ref = that wrap's P90
+        local radius. Looser where locally thin; fat parts and uniform wraps ~unchanged. Sheet-intra edges only."""
+        r_loc = self._local_tube_radius(self.X0)
+        membrane = (~self.is_inter) & (~self.cap_edge)
+        edge_mesh = self.mesh_v[self.E[:, 0]]
+        r_e = 0.5 * (r_loc[self.E[:, 0]] + r_loc[self.E[:, 1]])
+        fac = torch.ones(len(self.E), device=self.dev)
+        for m in range(self.M):
+            em = membrane & (edge_mesh == m)
+            if bool(em.any()):
+                r_ref = torch.quantile(r_loc[(self.mesh_v == m) & self.sheet_v], 0.90).clamp_min(1e-6)
+                fac[em] = ((r_ref / r_e[em].clamp_min(1e-6)) ** float(pow)).clamp(1.0, float(cap))
+        self.alpha_e = torch.where(membrane, self.alpha_e * fac, self.alpha_e)
+        self.alpha_tension = torch.where(membrane, self.alpha_tension * fac, self.alpha_tension)
+        ff = fac[membrane]
+        log(f"  local-radius relax pow={pow:g} cap={cap:g}: sheet compliance x[{float(ff.min()):.2f}.."
+            f"{float(ff.max()):.2f}] (median x{float(ff.median()):.2f}) over {self.M} wraps")
 
     def _build_supports(self, Vn, mesh_v, sheet_v, n_orig, offs, support_cylinder, support_frac, support_slack, seed):
         """Harness leashes on support_frac of each wrap's molecules, about the ONE shared (locked) CONCENTRIC
@@ -1124,9 +1194,10 @@ def run_multi_mould(meshes, steps=1500, ramp=30, report_every=25, out=None, anim
 
 # ---------------------------------------------------------------- fused continuous driver
 def run_multi_inflate_mould(meshes, out=None, anim=None, capture_every=0, keep_traj=None, fps=14,
-                            device="cuda", voxel_um=8.64, inter_max_um=1000.0, log=_log, inflate_kw=None,
-                            mould_kw=None, inflate_steps=5000, inflate_ramp=500, mould_steps=1500, mould_ramp=30,
-                            report_every=25):
+                            device="cuda", voxel_um=8.64, inter_max_um=1000.0,
+                            local_radius_pow=0.0, local_radius_cap=8.0, cylinder_from_local_median=False, log=_log,
+                            inflate_kw=None, mould_kw=None, inflate_steps=5000, inflate_ramp=500, mould_steps=1500,
+                            mould_ramp=30, report_every=25):
     """ONE continuous co-inflation -> co-mould in a SHARED WORLD frame: inflate the nested wraps, then (with the
     axis+centre LOCKED from the inflation fit) co-mould them -- captured into a SINGLE trajectory in world coords
     and rendered as ONE continuous video, so there is no upside-down flip between the two phases. Physics of each
@@ -1134,6 +1205,10 @@ def run_multi_inflate_mould(meshes, out=None, anim=None, capture_every=0, keep_t
     inflate_kw = dict(inflate_kw or {}); mould_kw = dict(mould_kw or {})
     inflate_kw["voxel_um"] = voxel_um; mould_kw["voxel_um"] = voxel_um   # both phases share the scan's L0 um pitch
     inflate_kw["inter_max_um"] = inter_max_um; mould_kw["inter_max_um"] = inter_max_um   # cut cross-region inter-springs
+    inflate_kw["local_radius_pow"] = local_radius_pow; mould_kw["local_radius_pow"] = local_radius_pow  # thin-membrane relax (both)
+    inflate_kw["cylinder_from_local_median"] = cylinder_from_local_median                               # size cyls from median local radius
+    mould_kw["cylinder_from_local_median"] = cylinder_from_local_median
+    inflate_kw["local_radius_cap"] = local_radius_cap; mould_kw["local_radius_cap"] = local_radius_cap
     offs = np.cumsum([0] + [len(V) for (V, F, n) in meshes])
     traj_dir = _traj_dir(keep_traj, anim, capture_every, "multi_im_traj_")
     snaps = []                                                         # shared across BOTH phases -> one video
