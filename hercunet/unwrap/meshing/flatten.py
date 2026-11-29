@@ -236,7 +236,7 @@ def rasterize(V, F, uv, target_cells=None, seam=None, *, clean=None, r=None, Rw=
     return X, Y, Z, (W / span[0], H / span[1])
 
 
-def clean_grid_tears(X, Y, Z, max_jump_factor=8.0, keep_largest=True, log=print):
+def clean_grid_tears(X, Y, Z, max_jump_factor=8.0, keep_largest=True, keep_frac=0.05, log=print):
     """Grid-space 'carve': flag cells whose xyz jumps > max_jump_factor x median neighbour spacing (handle/fold
     tears), set to no-data, keep the largest connected valid region. Preserves the diffeomorphism (no vertex moves).
     In-place on X/Y/Z (NaN = no-data). Returns (X, Y, Z)."""
@@ -262,7 +262,11 @@ def clean_grid_tears(X, Y, Z, max_jump_factor=8.0, keep_largest=True, log=print)
         lab, n = label(valid2)
         if n > 1:
             sizes = np.bincount(lab.ravel()); sizes[0] = 0
-            drop = valid2 & (lab != int(sizes.argmax()))
+            # keep EVERY component >= keep_frac of the largest, not just the single largest: a whole-scroll spiral
+            # FUNNELS (inner windings don't span the full height), so the inner half is a legitimate 2nd component,
+            # not a spurious tear fragment. Only tiny fragments (< keep_frac x largest) are culled.
+            keep_ids = np.where(sizes >= max(keep_frac * sizes.max(), 1.0))[0]
+            drop = valid2 & ~np.isin(lab, keep_ids)
             for A in (X, Y, Z):
                 A[drop] = np.nan
             extra = int(drop.sum())
@@ -582,10 +586,10 @@ def build_spiral_grid(moulded_Vs, orig_Vs, Fs, n_origs, loops, *, cw=True, targe
     interps = [_make_tri_interp(thetas[w] * Rw[w], zs_w[w], np.asarray(orig_Vs[w][:n_origs[w]], float),
                                 seam=2 * np.pi * Rw[w], hole_factor=hole_factor, clean=clean,
                                 r=rs[w], Rw=Rw[w], voxel_um=voxel_um, log=log, tag=f":w{w}") for w in range(N)]
-    zlo = max(float(np.quantile(zz, 0.005)) for zz in zs_w)      # OVERLAP z (both brackets defined)
-    zhi = min(float(np.quantile(zz, 0.995)) for zz in zs_w)
+    zlo = min(float(np.quantile(zz, 0.005)) for zz in zs_w)      # UNION z-span: each winding fills only where it exists
+    zhi = max(float(np.quantile(zz, 0.995)) for zz in zs_w)      # (was intersection -> a short inner wrap clamped the WHOLE spiral)
     if zhi <= zlo:
-        raise SystemExit(f"[spiral] wraps do not overlap in z (zlo={zlo:.0f} >= zhi={zhi:.0f})")
+        raise SystemExit(f"[spiral] degenerate z-range (zlo={zlo:.0f} >= zhi={zhi:.0f})")
     Tmax = (N - 1) * float(loops)                               # cumulative arc along the winding
     Tf = np.linspace(0, Tmax, 20000)
     g = np.clip((Tf / loops).astype(int), 0, N - 2); t = Tf / loops - g
