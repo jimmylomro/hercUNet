@@ -155,9 +155,15 @@ def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_tra
     shared axis are the new computation."""
     meshes = [_load(r, c) for (r, c) in ready_list]
     log(f"continuous inflate+mould of {len(meshes)} nested wraps: verts {[len(V) for (V, F, n) in meshes]}")
+    ov = dict(inflate_overrides or {})                                           # steps/ramp are run-length, not physics:
+    inflate_steps = int(ov.pop("steps", INFLATE_DEFAULTS["steps"]))              # pop them out of the physics kwargs so
+    inflate_ramp = int(ov.pop("ramp", INFLATE_DEFAULTS["ramp"]))                 # the settled recipe is otherwise untouched
     inflate_kw = dict(pressure=0.5, inter_frac=0.10, inter_tension_compliance=3e-2)
-    inflate_kw.update(inflate_overrides or {})
+    inflate_kw.update(ov)
     mould_kw = {k: MOULD_DEFAULTS[k] for k in _MOULD_KW if k in MOULD_DEFAULTS}   # inter-spring kwargs fall to defaults
+    if inflate_steps != INFLATE_DEFAULTS["steps"] or inflate_ramp != INFLATE_DEFAULTS["ramp"]:
+        log(f"[inflate] step override: {inflate_steps} steps (ramp {inflate_ramp}) vs recipe "
+            f"{INFLATE_DEFAULTS['steps']}/{INFLATE_DEFAULTS['ramp']}")
     return run_multi_inflate_mould(meshes, out=out, anim=anim, capture_every=capture_every, keep_traj=keep_traj,
                                    device=device, voxel_um=voxel_um, inter_max_um=inter_max_um,
                                    local_radius_pow=local_radius_pow, local_radius_cap=local_radius_cap,
@@ -165,7 +171,7 @@ def multi_inflate_mould(ready_list, out, *, anim=None, capture_every=0, keep_tra
                                    cylinder_blend=cylinder_blend, cylinder_blend_s0=cylinder_blend_s0,
                                    cylinder_blend_s1=cylinder_blend_s1, cylinder_blend_g=cylinder_blend_g, log=log,
                                    inflate_kw=inflate_kw, mould_kw=mould_kw,
-                                   inflate_steps=INFLATE_DEFAULTS["steps"], inflate_ramp=INFLATE_DEFAULTS["ramp"],
+                                   inflate_steps=inflate_steps, inflate_ramp=inflate_ramp,
                                    mould_steps=MOULD_DEFAULTS["steps"], mould_ramp=MOULD_DEFAULTS["ramp"])
 
 

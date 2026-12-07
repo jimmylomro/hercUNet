@@ -67,6 +67,16 @@ def _unwrap_import(args):
                         voxel_um=args.voxel_um, l0_voxel_um=args.l0_voxel_um)
 
 
+def _unwrap_import_chunks(args):
+    from .caps import apply_caps
+    apply_caps(args.threads)
+    from .meshing.field_import import winding_chunks_to_npz
+    winding_chunks_to_npz(args.field_dir, args.out, downsample=args.downsample, src_level=args.src_level,
+                          origin_l0=tuple(args.origin_l0), grid_shape=(tuple(args.grid_shape) if args.grid_shape else None),
+                          ref_scan=args.ref_scan, l0_voxel_um=args.l0_voxel_um, sheet_step=args.sheet_step,
+                          z0_l0=args.z0_l0)
+
+
 def _unwrap_mask(args):
     from .caps import apply_caps
     apply_caps(args.threads)
@@ -90,6 +100,11 @@ def _unwrap_thermoform(args):
     from .caps import apply_caps
     apply_caps(args.threads)
     from .meshing.thermoform_multi import multi_pipeline, _parse_levels
+    iov = {}                                                   # inflation overrides (settled recipe otherwise)
+    if args.pressure is not None:
+        iov["pressure"] = args.pressure
+    if args.steps is not None:
+        iov["steps"] = args.steps
     multi_pipeline(args.npz, _parse_levels(args.levels), args.work, args.out, spiral=args.spiral, cw=not args.ccw,
                    workers=args.workers, target_faces=args.target_faces, carve_eps=args.carve_eps,
                    skip_mesh=args.skip_mesh, anim=args.anim, coord_space=args.coord_space,
@@ -99,7 +114,7 @@ def _unwrap_thermoform(args):
                    cylinder_from_local_median=args.cylinder_from_local_median,
                    cylinder_blend=args.cylinder_blend, cylinder_blend_s0=args.cylinder_blend_s0,
                    cylinder_blend_s1=args.cylinder_blend_s1, cylinder_blend_g=args.cylinder_blend_g,
-                   inflate_overrides=(dict(pressure=args.pressure) if args.pressure is not None else None))
+                   inflate_overrides=(iov or None))
 
 
 # ------------------------------------------------------------------------------------ registrars --
@@ -187,6 +202,35 @@ def _add_unwrap_import(sub):
                    help="target scan's TRUE L0 um: re-express the field on that L0 grid (e.g. LimeGS Paris4 -> 2.4)")
     _add_threads(p)
     p.set_defaults(func=_unwrap_import)
+
+
+def _add_unwrap_import_chunks(sub):
+    p = sub.add_parser("import-field-chunks",
+                       help="chunked winding field (per-128³ delta+offset npz, e.g. LimeGS 175A) -> thermoform .npz",
+                       description="Reassemble a CHUNKED winding field -- one .npz per 128³ block, each `delta` "
+                                   "float32 + `offset` float64 scalar (e.g. LimeGS winding-field-PHerc.175A-34.56um) "
+                                   "-- into the thermoform .npz (theta_cart/level/z0_l0[/voxel_um]), optionally "
+                                   "block-mean downsampled by a power of 2 and embedded into the full scan grid so "
+                                   "`vc3d-zarr --ref-scan` registers 1:1. Same output schema as `import-field`.")
+    p.add_argument("field_dir", metavar="DIR", help="directory of ZC-YC-XC.*.npz winding chunks")
+    p.add_argument("out", metavar="NPZ", help="output thermoform .npz")
+    p.add_argument("--downsample", type=int, default=1, help="block-mean factor (power of 2; keeps integer level)")
+    p.add_argument("--src-level", type=int, default=2, dest="src_level",
+                   help="the field's own pyramid level (grid voxel = 2**src_level L0 voxels; 2 for a 34.56um=4x8.64 field)")
+    p.add_argument("--origin-l0", type=int, nargs=3, default=[0, 0, 0], dest="origin_l0", metavar=("Z", "Y", "X"),
+                   help="field node-0 position in L0 voxels, ZYX (LimeGS 175A: 1488 2144 992)")
+    p.add_argument("--grid-shape", type=int, nargs=3, default=None, dest="grid_shape", metavar=("Z", "Y", "X"),
+                   help="full scan L{level} shape to embed the crop into (else --ref-scan, else crop-only)")
+    p.add_argument("--ref-scan", default=None, dest="ref_scan", metavar="VOL",
+                   help="target scan volume (OME-Zarr URL/path) to read the embed grid shape + L0 um from")
+    p.add_argument("--l0-voxel-um", type=float, default=8.64, dest="l0_voxel_um",
+                   help="um per L0 world voxel (default 8.64 = PHerc1447/0175A); stamped pitch = this x 2**level")
+    p.add_argument("--sheet-step", type=float, default=1.0, dest="sheet_step",
+                   help="field units per wrap (default 1.0: LimeGS winding is already in turns)")
+    p.add_argument("--z0-l0", type=int, default=None, dest="z0_l0",
+                   help="z origin in L0 voxels (default: 0 when embedding, else origin_l0 z)")
+    _add_threads(p)
+    p.set_defaults(func=_unwrap_import_chunks)
 
 
 def _add_unwrap_mask(sub):
@@ -278,6 +322,9 @@ def _add_unwrap_thermoform(sub):
                         "patchy field) is not tethered to a distant molecule of it. 0 = off (old behaviour).")
     p.add_argument("--pressure", type=float, default=None,
                    help="override co-inflation pressure (default 0.5); raise for a harsher overall inflation")
+    p.add_argument("--steps", type=int, default=None,
+                   help="override co-inflation step count (default: settled recipe 5000). Lower for a small/tight "
+                        "scroll where 5000 over-inflates; the mould phase is unchanged.")
     p.add_argument("--local-radius-pow", type=float, default=0.0, dest="local_radius_pow",
                    help="THIN-MEMBRANE RELAX: loosen each sheet edge by (r_ref/r_local)^pow, where r_local is the "
                         "LOCAL tube radius (per-slice centreline, robust to off-axis wraps) and r_ref the wrap's P90 "
@@ -314,6 +361,7 @@ def main(argv=None) -> None:
     cmds = p.add_subparsers(dest="command", metavar="<command>", required=True)
     _add_unwrap_mesh(cmds)
     _add_unwrap_import(cmds)
+    _add_unwrap_import_chunks(cmds)
     _add_unwrap_mask(cmds)
     _add_unwrap_vc3d_zarr(cmds)
     _add_unwrap_inflate(cmds)

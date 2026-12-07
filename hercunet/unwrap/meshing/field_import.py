@@ -112,6 +112,110 @@ def winding_zarr_to_npz(zarr_path, out_npz, *, phi_key="phi", valid_key="valid",
     return out_npz
 
 
+def _block_mean_nan(vol, ds):
+    """Block-average ``vol`` by integer factor ``ds`` per axis, NaN-aware; partial edge blocks use the mean of
+    whatever nodes they cover. Returns ``(ceil(z/ds), ceil(y/ds), ceil(x/ds))``."""
+    if ds == 1:
+        return vol
+    nz, ny, nx = vol.shape
+    pz, py, px = (-nz) % ds, (-ny) % ds, (-nx) % ds
+    if pz or py or px:
+        vol = np.pad(vol, ((0, pz), (0, py), (0, px)), constant_values=np.nan)
+    Z, Y, X = vol.shape
+    v = vol.reshape(Z // ds, ds, Y // ds, ds, X // ds, ds)
+    import warnings
+    with warnings.catch_warnings():                              # all-NaN blocks -> NaN (expected outside the field)
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(v, axis=(1, 3, 5))
+
+
+def winding_chunks_to_npz(field_dir, out_npz, *, downsample=1, src_level=2, origin_l0=(0, 0, 0),
+                          grid_shape=None, ref_scan=None, l0_voxel_um=8.64, sheet_step=1.0, z0_l0=None,
+                          log=print):
+    """Reassemble a **chunked** winding field (one ``.npz`` per 128³ block, each ``delta`` float32 + ``offset``
+    float64 scalar + optional bit-packed ``observed`` -- e.g. LimeGS ``winding-field-PHerc.175A-34.56um``) into our
+    thermoform ``.npz`` (``theta_cart``/``level``/``z0_l0``[/``voxel_um``]). Same output schema as
+    :func:`winding_zarr_to_npz`, so ``mask``/``vc3d-zarr``/``thermoform`` run on it unchanged.
+
+    * **Downsample** by integer ``downsample`` (block-mean; winding is a smooth continuous turn count, so mean is
+      the right pool). Use a power of 2 so the result keeps an integer ``level`` = ``src_level + log2(downsample)``
+      (``src_level`` = the field's own pyramid level, e.g. 2 for a 34.56 µm = 4×8.64 µm field).
+    * **Placement.** The field is usually a CROP of the scan. With ``grid_shape`` (or ``ref_scan`` to read the
+      scan's ``L{level}`` shape) the crop is EMBEDDED into the full scan grid at ``origin_l0 >> level`` (NaN
+      elsewhere) so ``vc3d-zarr --ref-scan`` registers 1:1; without it the output is just the crop and ``z0_l0``
+      carries the z origin. ``origin_l0`` is the field node-0 position in L0 voxels (XYZ or ZYX -- we take ZYX).
+    """
+    import glob
+    import re
+    ds = int(downsample)
+    lvl = int(src_level) + int(round(float(np.log2(ds)))) if ds > 1 else int(src_level)
+    cell = 128 // ds                                             # downsampled cells per full chunk along each axis
+    oz, oy, ox = (int(origin_l0[0]) >> lvl, int(origin_l0[1]) >> lvl, int(origin_l0[2]) >> lvl)  # field origin in Lvl cells
+
+    if ref_scan is not None and grid_shape is None:
+        from ...data.zarr_reader import ZarrSegment, parse_voxel_um
+        seg = ref_scan if hasattr(ref_scan, "meta") else ZarrSegment(str(ref_scan), parse_voxel_um(str(ref_scan)))
+        shp = [tuple(int(s) for s in sh) for sh in seg.meta.level_shapes]
+        while len(shp) <= lvl:
+            shp.append(tuple((x + 1) // 2 for x in shp[-1]))
+        grid_shape = shp[lvl]
+        if l0_voxel_um is None:
+            l0_voxel_um = float(getattr(seg.meta, "voxel_size_um", 8.64) or 8.64)
+        log(f"[import-chunks] ref scan L{lvl} grid {grid_shape} @ {l0_voxel_um:g}um L0")
+
+    files = sorted(glob.glob(os.path.join(field_dir, "*.npz")))
+    pat = re.compile(r"^(\d+)-(\d+)-(\d+)\b")
+    chunks = [(m.group(0), int(m.group(1)), int(m.group(2)), int(m.group(3)), f)
+              for f in files for m in [pat.match(os.path.basename(f))] if m]
+    if not chunks:
+        raise SystemExit(f"{field_dir}: no 'ZC-YC-XC.*.npz' winding chunks found")
+    zc = max(c[1] for c in chunks); yc = max(c[2] for c in chunks); xc = max(c[3] for c in chunks)
+    crop_cells = ((zc + 1) * cell, (yc + 1) * cell, (xc + 1) * cell)   # upper bound; trimmed to real extent below
+
+    embed = grid_shape is not None
+    if embed:
+        theta = np.full(tuple(int(s) for s in grid_shape), np.nan, np.float32)
+        base = (oz, oy, ox)
+        if z0_l0 is None:
+            z0_l0 = 0
+    else:
+        theta = np.full(crop_cells, np.nan, np.float32)
+        base = (0, 0, 0)
+        if z0_l0 is None:
+            z0_l0 = int(origin_l0[0])                            # crop-only: carry the z origin in L0 voxels
+    log(f"[import-chunks] {len(chunks)} chunks ds={ds} -> level {lvl} (cell={cell}) | "
+        f"{'embed into '+str(theta.shape)+' at '+str(base) if embed else 'crop '+str(theta.shape)}")
+
+    nplaced = 0
+    for _, cz, cy, cx, f in chunks:
+        dd = np.load(f, allow_pickle=False)
+        win = dd["delta"].astype(np.float32) + np.float32(dd["offset"])   # winding in turns = wraps
+        g = _block_mean_nan(win, ds).astype(np.float32)
+        z = base[0] + cz * cell; y = base[1] + cy * cell; x = base[2] + cx * cell
+        gz, gy, gx = g.shape
+        ez = min(z + gz, theta.shape[0]); ey = min(y + gy, theta.shape[1]); ex = min(x + gx, theta.shape[2])
+        if z >= theta.shape[0] or y >= theta.shape[1] or x >= theta.shape[2] or z < 0 or y < 0 or x < 0:
+            continue
+        theta[z:ez, y:ey, x:ex] = g[:ez - z, :ey - y, :ex - x]
+        nplaced += 1
+    if sheet_step and sheet_step != 1.0:
+        theta = (theta / float(sheet_step)).astype(np.float32)
+
+    fin = np.isfinite(theta)
+    if not fin.any():
+        raise SystemExit(f"{field_dir}: no finite voxels after reassembly")
+    pitch_um = float(l0_voxel_um) * float(1 << lvl) if l0_voxel_um else None
+    arrays = dict(theta_cart=theta, level=np.int64(lvl), z0_l0=np.int64(z0_l0))
+    if pitch_um:
+        arrays["voxel_um"] = np.float64(pitch_um)
+    np.savez(out_npz, **arrays)
+    log(f"[import-chunks] {nplaced}/{len(chunks)} chunks placed -> theta{theta.shape} "
+        f"[{float(np.nanmin(theta)):.2f},{float(np.nanmax(theta)):.2f}] ({int(fin.sum()):,} finite, "
+        f"{int(np.floor(np.nanmax(theta)) - np.ceil(np.nanmin(theta))) + 1} wraps) | level={lvl} "
+        f"z0_l0={z0_l0} voxel_um(pitch)={f'{pitch_um:.3f}' if pitch_um else 'unset->8.64'} -> {out_npz}")
+    return out_npz
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(
